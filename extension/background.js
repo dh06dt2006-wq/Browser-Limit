@@ -15,7 +15,8 @@ const DEFAULT_CONFIG = {
   passwordHash: null,
   salt: null,
   iterations: 150000,
-  sites: [], // [{ domain: 'facebook.com', dailyLimitMin: 0 }]  0 = no daily cap
+  sites: [], // [{ domain: 'facebook.com', dailyLimitMin: 0, mode: 'always' | 'schedule' }]  0 = no daily cap
+  schedules: [], // [{ days: [1,2,3,4,5], start: '08:00', end: '17:00' }]  0 = Sunday
   maxSessionMin: 60,
   presets: [5, 15, 30, 60],
   showTimer: true,
@@ -31,6 +32,7 @@ const DEFAULT_STATE = {
 
 const TICK_ALARM = 'tick';
 const EXPIRE_PREFIX = 'expire:';
+const SCHEDULE_ALARM = 'schedule';
 
 /* ------------------------------------------------------------------ storage */
 
@@ -72,6 +74,16 @@ function isConfigured(config) {
 
 function siteFor(config, domain) {
   return config.sites.find((s) => s.domain === domain) || null;
+}
+
+function usesSchedule(site) {
+  return !!site && site.mode === 'schedule';
+}
+
+/** Is this site restricted right now (always-on, or inside a schedule window)? */
+function restrictedNow(config, site, now) {
+  if (!site) return false;
+  return !usesSchedule(site) || BL.inSchedule(config.schedules, now);
 }
 
 /** Elapsed time of an active session that falls within today. */
@@ -120,6 +132,11 @@ function statusFor(config, state, url, now) {
   if (!host || !isConfigured(config)) return { blocked: false };
   const domain = BL.matchDomain(host, config.sites.map((s) => s.domain));
   if (!domain) return { blocked: false };
+  const site = siteFor(config, domain);
+  if (!restrictedNow(config, site, now)) {
+    // Free time: tell the page when blocking starts so it can lock itself on time.
+    return { blocked: false, domain, blockAt: BL.nextScheduleStart(config.schedules, now) };
+  }
   const unlock = state.unlocks[domain];
   if (unlock && unlock.expiresAt > now) {
     return { blocked: false, domain, expiresAt: unlock.expiresAt, showTimer: config.showTimer };
@@ -154,19 +171,22 @@ async function enforceAll() {
   await Promise.all(tabs.map((t) => enforceTab(t.id, t.url || t.pendingUrl, ctx)));
 }
 
-function scheduleExpiries(state) {
+function scheduleExpiries(state, config) {
   for (const [domain, unlock] of Object.entries(state.unlocks)) {
     ext.alarms.create(EXPIRE_PREFIX + domain, { when: Math.max(Date.now() + 1000, unlock.expiresAt) });
   }
+  const next = config ? BL.nextScheduleChange(config.schedules, Date.now()) : 0;
+  if (next) ext.alarms.create(SCHEDULE_ALARM, { when: next + 500 });
+  else if (config) ext.alarms.clear(SCHEDULE_ALARM);
 }
 
 /** Expire due sessions, persist, and re-block tabs. */
 function tick() {
   return exclusive(async () => {
-    const { state } = await load();
+    const { config, state } = await load();
     cleanupExpired(state, Date.now());
     await saveState(state); // also persists a day rollover
-    scheduleExpiries(state);
+    scheduleExpiries(state, config);
   }).then(enforceAll);
 }
 
@@ -210,8 +230,10 @@ function publicSettings(config, state, now) {
     sites: config.sites.map((s) => ({
       domain: s.domain,
       dailyLimitMin: s.dailyLimitMin || 0,
+      mode: usesSchedule(s) ? 'schedule' : 'always',
       usedTodayMs: usedTodayMs(state, s.domain, now),
     })),
+    schedules: config.schedules,
     maxSessionMin: config.maxSessionMin,
     presets: config.presets,
     showTimer: config.showTimer,
@@ -227,7 +249,25 @@ function sanitizeSettings(input, current) {
     const domain = BL.normalizeDomain(s && s.domain);
     if (!domain || seen.has(domain)) continue;
     seen.add(domain);
-    sites.push({ domain, dailyLimitMin: BL.clampInt(s.dailyLimitMin, 0, 1440, 0) });
+    sites.push({
+      domain,
+      dailyLimitMin: BL.clampInt(s.dailyLimitMin, 0, 1440, 0),
+      mode: s.mode === 'schedule' ? 'schedule' : 'always',
+    });
+  }
+  const schedules = [];
+  for (const sc of Array.isArray(input.schedules) ? input.schedules : []) {
+    if (!sc) continue;
+    const days = Array.from(new Set((Array.isArray(sc.days) ? sc.days : []).map(Number)))
+      .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      .sort();
+    if (!days.length || BL.parseTime(sc.start) === null || BL.parseTime(sc.end) === null) continue;
+    const norm = (t) => {
+      const m = BL.parseTime(t);
+      return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+    };
+    schedules.push({ days, start: norm(sc.start), end: norm(sc.end) });
+    if (schedules.length >= 20) break;
   }
   const maxSessionMin = BL.clampInt(input.maxSessionMin, 1, 1440, current.maxSessionMin);
   let presets = (Array.isArray(input.presets) ? input.presets : [])
@@ -237,6 +277,7 @@ function sanitizeSettings(input, current) {
   if (!presets.length) presets = DEFAULT_CONFIG.presets.slice();
   return {
     sites,
+    schedules,
     maxSessionMin,
     presets,
     showTimer: input.showTimer !== false,
@@ -267,10 +308,14 @@ const handlers = {
     const now = Date.now();
     const domain = BL.normalizeDomain(msg.domain);
     const unlock = state.unlocks[domain];
+    const site = siteFor(config, domain);
+    const scheduled = usesSchedule(site);
     return {
       configured: isConfigured(config),
       domain,
-      listed: !!siteFor(config, domain),
+      listed: !!site,
+      blockedNow: restrictedNow(config, site, now),
+      scheduleEndsAt: scheduled ? BL.scheduleEnd(config.schedules, now) : 0,
       unlockedUntil: unlock && unlock.expiresAt > now ? unlock.expiresAt : 0,
       remainingTodayMs: remainingTodayMs(config, state, domain, now),
       dailyLimitMin: (siteFor(config, domain) || {}).dailyLimitMin || 0,
@@ -285,7 +330,9 @@ const handlers = {
       const { config, state } = await load();
       const now = Date.now();
       const domain = BL.normalizeDomain(msg.domain);
-      if (!siteFor(config, domain)) return { ok: false, error: 'not_listed' };
+      const site = siteFor(config, domain);
+      if (!site) return { ok: false, error: 'not_listed' };
+      if (!restrictedNow(config, site, now)) return { ok: true, expiresAt: 0, url: BL.safeReturnUrl(msg.url, domain) };
 
       const remaining = remainingTodayMs(config, state, domain, now);
       if (remaining !== null && remaining < 1000) return { ok: false, error: 'daily_limit' };
@@ -300,7 +347,7 @@ const handlers = {
       if (left !== null) ms = Math.min(ms, left);
       state.unlocks[domain] = { start: now, expiresAt: now + ms };
       await saveState(state);
-      scheduleExpiries(state);
+      scheduleExpiries(state, config);
       return { ok: true, expiresAt: now + ms, url: BL.safeReturnUrl(msg.url, domain) };
     });
   },
@@ -325,6 +372,17 @@ const handlers = {
     return {
       configured: isConfigured(config),
       domains: config.sites.map((s) => s.domain),
+      sites: config.sites.map((s) => {
+        const scheduled = usesSchedule(s);
+        const active = restrictedNow(config, s, now);
+        return {
+          domain: s.domain,
+          scheduled,
+          active,
+          // When the current state flips (end of block, or start of next block).
+          until: !scheduled ? 0 : active ? BL.scheduleEnd(config.schedules, now) : BL.nextScheduleStart(config.schedules, now),
+        };
+      }),
       unlocks: Object.entries(state.unlocks).map(([domain, u]) => ({
         domain,
         expiresAt: u.expiresAt,
@@ -341,7 +399,7 @@ const handlers = {
       if (!domain) return { ok: false, error: 'invalid_domain' };
       if (!isConfigured(config)) return { ok: false, error: 'not_configured' };
       if (!siteFor(config, domain)) {
-        config.sites.push({ domain, dailyLimitMin: 0 });
+        config.sites.push({ domain, dailyLimitMin: 0, mode: 'always' });
         await saveConfig(config);
       }
       return { ok: true, domain };
@@ -387,6 +445,7 @@ const handlers = {
       for (const d of Object.keys(state.unlocks)) if (!listed.has(d)) finishUnlock(state, d, now);
       await saveConfig(config);
       await saveState(state);
+      scheduleExpiries(state, config);
       return { ok: true, settings: publicSettings(config, state, now) };
     });
     if (result.ok) await enforceAll();

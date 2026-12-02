@@ -9,6 +9,7 @@
   let info = null;
   let chosen = 0;
   let lockoutTimer = null;
+  let scheduleTimer = null;
 
   $('domain').textContent = domain || '(không rõ)';
   document.title = domain + ' bị chặn – Browser Limit';
@@ -70,10 +71,17 @@
       return;
     }
     if (!info.configured) return show('notConfigured');
-    if (!info.listed) {
-      // No longer blocked (removed from the list).
+    if (!info.listed || !info.blockedNow) {
+      // Removed from the list, or outside its blocking schedule.
       location.replace(targetUrl);
       return;
+    }
+    clearTimeout(scheduleTimer);
+    if (info.scheduleEndsAt) {
+      $('scheduleNote').textContent = 'Chặn theo lịch đến ' + BL.formatWhen(info.scheduleEndsAt, Date.now()) + '.';
+      scheduleTimer = setTimeout(refresh, Math.min(info.scheduleEndsAt - Date.now() + 500, 6 * 3600 * 1000));
+    } else {
+      $('scheduleNote').textContent = '';
     }
     if (info.remainingTodayMs !== null) {
       $('quota').textContent =

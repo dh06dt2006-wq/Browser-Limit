@@ -191,3 +191,84 @@ test('changePassword', async () => {
   assert.equal((await env.send({ type: 'verify', password: 'pass1234' })).error, 'wrong_password');
   assert.equal((await env.send({ type: 'verify', password: 'newpass' })).ok, true);
 });
+
+/* Schedule windows relative to "now", every day so midnight doesn't matter. */
+function windowAround(offsetStartMin, offsetEndMin) {
+  const t = (off) => BL_fmt(Date.now() + off * 60000);
+  return { days: [0, 1, 2, 3, 4, 5, 6], start: t(offsetStartMin), end: t(offsetEndMin) };
+}
+function BL_fmt(ts) {
+  const d = new Date(ts);
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+
+async function withSchedule(env, schedules) {
+  assert.equal((await env.send({ type: 'setup', password: 'pass1234' })).ok, true);
+  const res = await env.send({
+    type: 'saveSettings',
+    password: 'pass1234',
+    settings: { sites: [{ domain: 'youtube.com', mode: 'schedule' }, { domain: 'facebook.com' }], schedules },
+  });
+  assert.equal(res.ok, true);
+  return res;
+}
+
+test('schedule: blocked inside the window, free outside', async () => {
+  const inside = createEnv();
+  const saved = await withSchedule(inside, [windowAround(-60, 60)]);
+  assert.equal(saved.settings.sites[0].mode, 'schedule');
+  assert.equal(saved.settings.sites[1].mode, 'always');
+  assert.equal((await inside.send({ type: 'status', url: 'https://youtube.com/' })).blocked, true);
+
+  const outside = createEnv();
+  await withSchedule(outside, [windowAround(120, 180)]);
+  const st = await outside.send({ type: 'status', url: 'https://www.youtube.com/' });
+  assert.equal(st.blocked, false);
+  assert.ok(st.blockAt > Date.now(), 'tells the page when blocking starts');
+  // Always-mode sites are unaffected by the schedule.
+  assert.equal((await outside.send({ type: 'status', url: 'https://facebook.com/' })).blocked, true);
+  const info = await outside.send({ type: 'blockedInfo', domain: 'youtube.com' });
+  assert.equal(info.blockedNow, false);
+});
+
+test('schedule: blockedInfo reports when the window ends', async () => {
+  const env = createEnv();
+  await withSchedule(env, [windowAround(-30, 45)]);
+  const info = await env.send({ type: 'blockedInfo', domain: 'youtube.com' });
+  assert.equal(info.blockedNow, true);
+  const mins = Math.round((info.scheduleEndsAt - Date.now()) / 60000);
+  assert.ok(mins >= 44 && mins <= 45, 'ends in ~45 min, got ' + mins);
+});
+
+test('schedule: a schedule-mode site with no windows is never blocked', async () => {
+  const env = createEnv();
+  await withSchedule(env, []);
+  assert.equal((await env.send({ type: 'status', url: 'https://youtube.com/' })).blocked, false);
+});
+
+test('schedule: invalid entries are dropped on save', async () => {
+  const env = createEnv();
+  const res = await withSchedule(env, [
+    { days: [], start: '08:00', end: '17:00' },
+    { days: [1, 9], start: '8:00', end: '17:00' },
+    { days: [2], start: 'xx', end: '17:00' },
+  ]);
+  assert.deepEqual(res.settings.schedules, [{ days: [1], start: '08:00', end: '17:00' }]);
+});
+
+test('schedule: tabs on a schedule site get blocked when the window starts', async () => {
+  const env = createEnv();
+  await withSchedule(env, [windowAround(120, 180)]);
+  env.tabs.set(5, 'https://youtube.com/watch');
+  env.listeners.alarm({ name: 'schedule' });
+  await settle();
+  assert.equal(env.tabs.get(5), 'https://youtube.com/watch');
+  // Move the window to cover now, as if the clock reached it.
+  await env.send({
+    type: 'saveSettings',
+    password: 'pass1234',
+    settings: { sites: [{ domain: 'youtube.com', mode: 'schedule' }], schedules: [windowAround(-1, 60)] },
+  });
+  await settle();
+  assert.match(env.tabs.get(5), /blocked\.html\?domain=youtube\.com/);
+});

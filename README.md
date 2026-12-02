@@ -5,6 +5,7 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - Thêm trang vào danh sách chặn (chặn luôn tên miền con: `facebook.com` → `m.facebook.com`, `web.facebook.com`...).
 - Vào trang bị chặn → hiện màn hình khoá. Muốn vào phải **nhập mật khẩu** và **chọn thời gian sử dụng** (5/15/30/60 phút hoặc tự nhập).
 - **Hết thời gian tự khoá lại**: tab đang mở sẽ bị chuyển về màn hình khoá. Góc dưới trang có đồng hồ đếm ngược (chuyển đỏ khi còn < 1 phút).
+- **Lịch chặn theo giờ**: mỗi trang chọn *Luôn luôn* hoặc *Theo lịch*. Tạo các khung giờ (chọn ngày trong tuần + giờ bắt đầu/kết thúc, hỗ trợ qua đêm như 22:00 → 06:00). Trong khung giờ trang bị chặn (cần mật khẩu để mở); ngoài khung giờ dùng tự do. Đến giờ bắt đầu, tab đang mở bị khoá ngay; hết khung giờ, màn hình khoá tự mở lại trang.
 - Giới hạn tổng thời gian **mỗi ngày** cho từng trang (tuỳ chọn). Hết quota thì không mở được tới hôm sau, kể cả có mật khẩu.
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
@@ -53,7 +54,7 @@ npm run safari          # = xcrun safari-web-extension-converter extension ...
 
 ## Sử dụng
 - **Popup** (bấm icon): xem trang hiện tại có bị chặn không, “Chặn trang này”, danh sách trang đang mở khoá + thời gian còn lại, nút **Khoá** ngay.
-- **Cài đặt**: danh sách chặn, giới hạn phút/ngày từng trang, thời gian tối đa mỗi lần mở khoá, các mốc thời gian nhanh, số lần nhập sai, đổi mật khẩu.
+- **Cài đặt**: danh sách chặn, chế độ chặn (luôn luôn / theo lịch), các khung giờ chặn, giới hạn phút/ngày từng trang, thời gian tối đa mỗi lần mở khoá, các mốc thời gian nhanh, số lần nhập sai, đổi mật khẩu.
 
 ## Phát triển
 ```bash

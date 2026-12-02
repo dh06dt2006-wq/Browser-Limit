@@ -46,6 +46,17 @@
       tdDomain.className = 'domain';
       tdDomain.textContent = site.domain;
 
+      const tdMode = document.createElement('td');
+      const sel = document.createElement('select');
+      sel.innerHTML = '<option value="always">Luôn luôn</option><option value="schedule">Theo lịch</option>';
+      sel.value = site.mode === 'schedule' ? 'schedule' : 'always';
+      sel.addEventListener('change', () => {
+        site.mode = sel.value;
+        markDirty();
+        updateScheduleWarn();
+      });
+      tdMode.appendChild(sel);
+
       const tdLimit = document.createElement('td');
       const input = document.createElement('input');
       input.type = 'number';
@@ -73,13 +84,91 @@
       });
       tdDel.appendChild(del);
 
-      tr.append(tdDomain, tdLimit, tdUsed, tdDel);
+      tr.append(tdDomain, tdMode, tdLimit, tdUsed, tdDel);
       tbody.appendChild(tr);
     });
   }
 
+  function updateScheduleWarn() {
+    const needs = settings.sites.some((x) => x.mode === 'schedule');
+    $('scheduleWarn').classList.toggle('hidden', !(needs && settings.schedules.length === 0));
+  }
+
+  // Monday-first display order; values are JS weekdays (0 = Sunday).
+  const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+  function renderSchedules() {
+    const box = $('schedules');
+    box.textContent = '';
+    $('emptySchedules').classList.toggle('hidden', settings.schedules.length > 0);
+    settings.schedules.forEach((sc, i) => {
+      const row = document.createElement('div');
+      row.className = 'sched';
+
+      const days = document.createElement('div');
+      days.className = 'days';
+      for (const d of DAY_ORDER) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'day' + (sc.days.includes(d) ? ' on' : '');
+        b.textContent = BL.DAY_NAMES[d];
+        b.addEventListener('click', () => {
+          sc.days = sc.days.includes(d) ? sc.days.filter((x) => x !== d) : sc.days.concat(d);
+          b.classList.toggle('on', sc.days.includes(d));
+          markDirty();
+        });
+        days.appendChild(b);
+      }
+
+      const start = document.createElement('input');
+      start.type = 'time';
+      start.value = sc.start;
+      start.addEventListener('input', () => {
+        sc.start = start.value;
+        markDirty();
+      });
+      const arrow = document.createElement('span');
+      arrow.className = 'muted';
+      arrow.textContent = '→';
+      const end = document.createElement('input');
+      end.type = 'time';
+      end.value = sc.end;
+      end.addEventListener('input', () => {
+        sc.end = end.value;
+        markDirty();
+      });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'danger small';
+      del.textContent = 'Xoá';
+      del.style.marginLeft = 'auto';
+      del.addEventListener('click', () => {
+        settings.schedules.splice(i, 1);
+        markDirty();
+        renderSchedules();
+      });
+
+      row.append(days, start, arrow, end, del);
+      box.appendChild(row);
+    });
+    updateScheduleWarn();
+  }
+
+  function addSchedule(sc) {
+    settings.schedules.push(sc);
+    markDirty();
+    renderSchedules();
+  }
+
+  $('addWork').addEventListener('click', () => addSchedule({ days: [1, 2, 3, 4, 5], start: '08:00', end: '17:00' }));
+  $('addNight').addEventListener('click', () => addSchedule({ days: [0, 1, 2, 3, 4, 5, 6], start: '22:00', end: '06:00' }));
+  $('addSchedule').addEventListener('click', () => addSchedule({ days: [1, 2, 3, 4, 5], start: '09:00', end: '12:00' }));
+
   function renderSettings() {
+    settings.schedules = (settings.schedules || []).map((x) => ({ days: x.days.slice(), start: x.start, end: x.end }));
     renderSites();
+    renderSchedules();
     $('maxSession').value = settings.maxSessionMin;
     $('presets').value = settings.presets.join(', ');
     $('showTimer').checked = settings.showTimer;
@@ -91,7 +180,8 @@
 
   function collect() {
     return {
-      sites: settings.sites.map((s) => ({ domain: s.domain, dailyLimitMin: s.dailyLimitMin })),
+      sites: settings.sites.map((s) => ({ domain: s.domain, dailyLimitMin: s.dailyLimitMin, mode: s.mode })),
+      schedules: settings.schedules,
       maxSessionMin: $('maxSession').value,
       presets: $('presets').value.split(/[,;\s]+/).filter(Boolean),
       showTimer: $('showTimer').checked,
@@ -144,7 +234,7 @@
     for (const p of parts) {
       const d = BL.normalizeDomain(p);
       if (!d) bad.push(p);
-      else if (!settings.sites.some((s) => s.domain === d)) settings.sites.push({ domain: d, dailyLimitMin: 0, usedTodayMs: 0 });
+      else if (!settings.sites.some((s) => s.domain === d)) settings.sites.push({ domain: d, dailyLimitMin: 0, mode: 'always', usedTodayMs: 0 });
     }
     if (bad.length) $('addErr').textContent = 'Tên miền không hợp lệ: ' + bad.join(', ');
     $('newDomain').value = bad.join(', ');

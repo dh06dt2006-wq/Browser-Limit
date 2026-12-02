@@ -134,7 +134,115 @@
     return 'https://' + domain + '/';
   }
 
+  /** "08:30" -> 510 (minutes after midnight), or null when invalid. */
+  function parseTime(str) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(str || '').trim());
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  /**
+   * Concrete [start, end) timestamps of every schedule window that starts
+   * between `fromDay` and `toDay` days relative to `now`'s local date.
+   * Windows whose end <= start run past midnight; start === end means 24h.
+   * `days` uses JS numbering: 0 = Sunday ... 6 = Saturday, and refers to the start day.
+   */
+  function scheduleWindows(schedules, now, fromDay, toDay) {
+    const out = [];
+    for (let off = fromDay; off <= toDay; off++) {
+      const day = new Date(now);
+      day.setHours(0, 0, 0, 0);
+      day.setDate(day.getDate() + off);
+      const weekday = day.getDay();
+      for (const sc of schedules || []) {
+        if (!sc || !Array.isArray(sc.days) || !sc.days.includes(weekday)) continue;
+        const a = parseTime(sc.start);
+        const b = parseTime(sc.end);
+        if (a === null || b === null) continue;
+        const start = new Date(day);
+        start.setHours(Math.floor(a / 60), a % 60, 0, 0);
+        const end = new Date(day);
+        if (b <= a) end.setDate(end.getDate() + 1);
+        end.setHours(Math.floor(b / 60), b % 60, 0, 0);
+        out.push([start.getTime(), end.getTime()]);
+      }
+    }
+    return out;
+  }
+
+  /** Is `now` inside any schedule window? */
+  function inSchedule(schedules, now) {
+    return scheduleWindows(schedules, now, -1, 0).some(([a, b]) => a <= now && now < b);
+  }
+
+  /** Next time a window starts (blocking begins), or 0 if none within a week. */
+  function nextScheduleStart(schedules, now) {
+    let best = 0;
+    for (const [a] of scheduleWindows(schedules, now, 0, 7)) if (a > now && (!best || a < best)) best = a;
+    return best;
+  }
+
+  /**
+   * When does the current blocked stretch end? Follows back-to-back or
+   * overlapping windows. 0 if `now` is not inside a window.
+   */
+  function scheduleEnd(schedules, now) {
+    const wins = scheduleWindows(schedules, now, -1, 8);
+    let end = 0;
+    for (const [a, b] of wins) if (a <= now && now < b && b > end) end = b;
+    if (!end) return 0;
+    let extended = true;
+    while (extended) {
+      extended = false;
+      for (const [a, b] of wins) {
+        if (a <= end && b > end) {
+          end = b;
+          extended = true;
+        }
+      }
+    }
+    return end;
+  }
+
+  /** Next instant the schedule flips between on and off (for alarms). */
+  function nextScheduleChange(schedules, now) {
+    let best = 0;
+    for (const [a, b] of scheduleWindows(schedules, now, -1, 7)) {
+      for (const t of [a, b]) if (t > now && (!best || t < best)) best = t;
+    }
+    return best;
+  }
+
+  /** "HH:MM" for a timestamp. */
+  function formatTime(ts) {
+    const d = new Date(ts);
+    return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  /** "17:00", "17:00 ngày mai" or "17:00 T2" relative to `now`. */
+  function formatWhen(ts, now) {
+    const t = formatTime(ts);
+    const diffDays = Math.round((startOfDay(ts) - startOfDay(now)) / 86400000);
+    if (diffDays === 0) return t;
+    if (diffDays === 1) return t + ' ngày mai';
+    return t + ' ' + DAY_NAMES[new Date(ts).getDay()];
+  }
+
+  const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+
   const BL = {
+    parseTime,
+    scheduleWindows,
+    inSchedule,
+    nextScheduleStart,
+    scheduleEnd,
+    nextScheduleChange,
+    formatTime,
+    formatWhen,
+    DAY_NAMES,
     normalizeDomain,
     hostFromUrl,
     matchDomain,

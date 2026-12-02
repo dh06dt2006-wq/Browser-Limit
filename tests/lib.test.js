@@ -51,3 +51,55 @@ test('hashPassword is deterministic per salt', async () => {
   assert.ok(BL.safeEqual(a, b));
   assert.ok(!BL.safeEqual(a, c));
 });
+
+/* ----------------------------------------------------------- schedules */
+// 2026-12-07 is a Monday. Dates are local time.
+const at = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime();
+const WORK = [{ days: [1, 2, 3, 4, 5], start: '08:00', end: '17:00' }];
+const NIGHT = [{ days: [0, 1, 2, 3, 4, 5, 6], start: '22:00', end: '06:00' }];
+
+test('parseTime', () => {
+  assert.equal(BL.parseTime('08:30'), 510);
+  assert.equal(BL.parseTime('8:05'), 485);
+  assert.equal(BL.parseTime('24:00'), null);
+  assert.equal(BL.parseTime('abc'), null);
+});
+
+test('inSchedule: work hours', () => {
+  assert.equal(BL.inSchedule(WORK, at(7, 8, 0)), true); // Mon 08:00
+  assert.equal(BL.inSchedule(WORK, at(7, 16, 59)), true);
+  assert.equal(BL.inSchedule(WORK, at(7, 17, 0)), false); // end is exclusive
+  assert.equal(BL.inSchedule(WORK, at(7, 7, 59)), false);
+  assert.equal(BL.inSchedule(WORK, at(6, 10)), false); // Sunday
+  assert.equal(BL.inSchedule([], at(7, 10)), false);
+});
+
+test('inSchedule: overnight windows belong to their start day', () => {
+  assert.equal(BL.inSchedule(NIGHT, at(7, 23)), true);
+  assert.equal(BL.inSchedule(NIGHT, at(8, 3)), true);
+  assert.equal(BL.inSchedule(NIGHT, at(8, 6)), false);
+  assert.equal(BL.inSchedule(NIGHT, at(8, 12)), false);
+  // Friday-only overnight still covers early Saturday.
+  const fri = [{ days: [5], start: '22:00', end: '02:00' }];
+  assert.equal(BL.inSchedule(fri, at(12, 1)), true); // Sat 01:00
+  assert.equal(BL.inSchedule(fri, at(13, 1)), false); // Sun 01:00
+});
+
+test('nextScheduleStart / scheduleEnd / nextScheduleChange', () => {
+  assert.equal(BL.nextScheduleStart(WORK, at(7, 18)), at(8, 8)); // Mon evening -> Tue 08:00
+  assert.equal(BL.nextScheduleStart(WORK, at(11, 18)), at(14, 8)); // Fri evening -> next Mon
+  assert.equal(BL.scheduleEnd(WORK, at(7, 10)), at(7, 17));
+  assert.equal(BL.scheduleEnd(WORK, at(7, 18)), 0);
+  assert.equal(BL.nextScheduleChange(WORK, at(7, 10)), at(7, 17));
+  assert.equal(BL.nextScheduleChange(WORK, at(7, 18)), at(8, 8));
+  // Back-to-back windows merge.
+  const both = WORK.concat([{ days: [1, 2, 3, 4, 5], start: '17:00', end: '20:00' }]);
+  assert.equal(BL.scheduleEnd(both, at(7, 10)), at(7, 20));
+  assert.equal(BL.nextScheduleStart([], at(7, 10)), 0);
+});
+
+test('formatWhen', () => {
+  assert.equal(BL.formatWhen(at(7, 17), at(7, 10)), '17:00');
+  assert.equal(BL.formatWhen(at(8, 8), at(7, 18)), '08:00 ngày mai');
+  assert.equal(BL.formatWhen(at(14, 8), at(11, 18)), '08:00 T2');
+});

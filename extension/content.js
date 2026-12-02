@@ -12,6 +12,7 @@
   let expiresAt = 0;
   let hidden = false;
   let timer = null;
+  let scheduleTimer = null;
 
   function send(msg) {
     try {
@@ -91,6 +92,12 @@
   async function refresh() {
     const st = await send({ type: 'status', url: location.href });
     if (!st) return;
+    clearTimeout(scheduleTimer);
+    if (st.blockAt) {
+      // Re-check when the next blocking window starts (capped to keep timers sane).
+      const wait = Math.min(Math.max(0, st.blockAt - Date.now()) + 300, 6 * 3600 * 1000);
+      scheduleTimer = setTimeout(refresh, wait);
+    }
     if (st.blocked) {
       stop();
       send({ type: 'enforce', url: location.href });

@@ -51,7 +51,13 @@
       $('curStatus').textContent = 'Đang mở khoá (' + domain + ').';
       $('blockCurrent').classList.add('hidden');
     } else {
-      $('curStatus').textContent = 'Đang bị chặn (' + domain + ').';
+      const site = data.sites.find((x) => x.domain === domain) || {};
+      const when = site.until ? BL.formatWhen(site.until, Date.now()) : '';
+      let text;
+      if (!site.scheduled) text = 'Đang bị chặn (' + domain + ').';
+      else if (site.active) text = 'Đang trong giờ chặn' + (when ? ' đến ' + when : '') + '.';
+      else text = 'Theo lịch: đang được dùng tự do' + (when ? ', chặn lúc ' + when : '') + '.';
+      $('curStatus').textContent = text;
       $('blockCurrent').classList.add('hidden');
     }
   }

@@ -14,6 +14,13 @@
     th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
     td.domain { font-weight: 600; word-break: break-all; }
     td input[type="number"] { width: 90px; padding: 6px 8px; }
+    select { font: inherit; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+    .sched { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+    .days { display: flex; gap: 4px; flex-wrap: wrap; }
+    .day { padding: 5px 0; width: 34px; font-size: 13px; background: transparent; color: var(--muted); border: 1px solid var(--border); }
+    .day.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    input[type="time"] { font: inherit; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+    .warn { color: var(--danger); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
     .check { display: flex; gap: 8px; align-items: center; font-weight: 600; margin-top: 16px; }
     .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
@@ -66,10 +73,23 @@
         </form>
         <p class="error" id="addErr"></p>
         <table>
-          <thead><tr><th>Trang web</th><th>Giới hạn/ngày (phút)</th><th>Đã dùng hôm nay</th><th></th></tr></thead>
+          <thead><tr><th>Trang web</th><th>Chặn khi</th><th>Giới hạn/ngày (phút)</th><th>Đã dùng hôm nay</th><th></th></tr></thead>
           <tbody id="sites"></tbody>
         </table>
         <p class="muted" id="emptySites">Chưa có trang nào.</p>
+      </section>
+
+      <section class="card">
+        <h2>Lịch chặn</h2>
+        <p class="muted">Áp dụng cho các trang chọn “Theo lịch”. Trong khung giờ: bị chặn (cần mật khẩu để mở). Ngoài khung giờ: dùng tự do. Giờ kết thúc nhỏ hơn giờ bắt đầu nghĩa là qua đêm (vd 22:00 → 06:00).</p>
+        <div id="schedules"></div>
+        <p class="muted" id="emptySchedules">Chưa có khung giờ nào.</p>
+        <p class="warn hidden" id="scheduleWarn">Có trang đang chọn “Theo lịch” nhưng chưa có khung giờ nào, nên trang đó sẽ không bị chặn.</p>
+        <div class="row" style="margin-top:12px">
+          <button type="button" class="secondary small" id="addWork">+ Giờ làm việc (T2–T6, 08:00–17:00)</button>
+          <button type="button" class="secondary small" id="addNight">+ Ban đêm (hằng ngày, 22:00–06:00)</button>
+          <button type="button" class="secondary small" id="addSchedule">+ Khung giờ trống</button>
+        </div>
       </section>
 
       <section class="card">
