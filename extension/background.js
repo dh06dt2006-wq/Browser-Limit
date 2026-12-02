@@ -17,6 +17,10 @@ const DEFAULT_CONFIG = {
   iterations: 150000,
   sites: [], // [{ domain: 'facebook.com', dailyLimitMin: 0, mode: 'always' | 'schedule' }]  0 = no daily cap
   schedules: [], // [{ days: [1,2,3,4,5], start: '08:00', end: '17:00' }]  0 = Sunday
+  // Allowlist mode: block every website except `allowed` (always, or only inside schedule windows).
+  allowlistEnabled: false,
+  allowlistMode: 'always', // 'always' | 'schedule'
+  allowed: [], // ['google.com', 'wikipedia.org']
   maxSessionMin: 60,
   presets: [5, 15, 30, 60],
   showTimer: true,
@@ -132,13 +136,47 @@ function cleanupExpired(state, now) {
   return changed;
 }
 
+function allowlistScheduled(config) {
+  return config.allowlistMode === 'schedule';
+}
+
+function allowlistActive(config, now) {
+  return !!config.allowlistEnabled && (!allowlistScheduled(config) || BL.inSchedule(config.schedules, now));
+}
+
+/** Key used to unlock a site that isn't in the allowlist: its registrable domain. */
+function allowlistKey(host) {
+  return BL.baseDomain(host);
+}
+
+/**
+ * Which rule covers `host` right now, or null if it is simply free.
+ *   { domain, via: 'allowlist' | 'blocklist', site, restricted, scheduled }
+ * `restricted: false` means "free for now but a schedule will restrict it later".
+ */
+function ruleFor(config, host, now) {
+  if (!host || !isConfigured(config)) return null;
+  const allowedHere = !!BL.matchDomain(host, config.allowed || []);
+  if (allowlistActive(config, now) && !allowedHere) {
+    return { domain: allowlistKey(host), via: 'allowlist', site: null, restricted: true, scheduled: allowlistScheduled(config) };
+  }
+  const domain = BL.matchDomain(host, config.sites.map((s) => s.domain));
+  if (domain) {
+    const site = siteFor(config, domain);
+    return { domain, via: 'blocklist', site, restricted: restrictedNow(config, site, now), scheduled: usesSchedule(site) };
+  }
+  if (config.allowlistEnabled && allowlistScheduled(config) && !allowedHere) {
+    return { domain: allowlistKey(host), via: 'allowlist', site: null, restricted: false, scheduled: true };
+  }
+  return null;
+}
+
 function statusFor(config, state, url, now) {
   const host = BL.hostFromUrl(url);
-  if (!host || !isConfigured(config)) return { blocked: false };
-  const domain = BL.matchDomain(host, config.sites.map((s) => s.domain));
-  if (!domain) return { blocked: false };
-  const site = siteFor(config, domain);
-  if (!restrictedNow(config, site, now)) {
+  const rule = ruleFor(config, host, now);
+  if (!rule) return { blocked: false };
+  const domain = rule.domain;
+  if (!rule.restricted) {
     // Free time: tell the page when blocking starts so it can lock itself on time.
     return { blocked: false, domain, blockAt: BL.nextScheduleStart(config.schedules, now) };
   }
@@ -259,6 +297,9 @@ function publicSettings(config, state, now) {
       usedTodayMs: usedTodayMs(state, s.domain, now),
     })),
     schedules: config.schedules,
+    allowlistEnabled: !!config.allowlistEnabled,
+    allowlistMode: allowlistScheduled(config) ? 'schedule' : 'always',
+    allowed: (config.allowed || []).slice(),
     maxSessionMin: config.maxSessionMin,
     presets: config.presets,
     showTimer: config.showTimer,
@@ -302,9 +343,18 @@ function sanitizeSettings(input, current) {
     .filter((p) => p > 0);
   presets = Array.from(new Set(presets)).sort((a, b) => a - b).slice(0, 8);
   if (!presets.length) presets = DEFAULT_CONFIG.presets.slice();
+  const allowed = [];
+  for (const a of Array.isArray(input.allowed) ? input.allowed : []) {
+    const d = BL.normalizeDomain(a);
+    if (d && !allowed.includes(d)) allowed.push(d);
+    if (allowed.length >= 500) break;
+  }
   return {
     sites,
     schedules,
+    allowlistEnabled: input.allowlistEnabled === true,
+    allowlistMode: input.allowlistMode === 'schedule' ? 'schedule' : 'always',
+    allowed,
     maxSessionMin,
     presets,
     showTimer: input.showTimer !== false,
@@ -337,14 +387,14 @@ const handlers = {
     const now = Date.now();
     const domain = BL.normalizeDomain(msg.domain);
     const unlock = state.unlocks[domain];
-    const site = siteFor(config, domain);
-    const scheduled = usesSchedule(site);
+    const rule = ruleFor(config, domain, now);
     return {
       configured: isConfigured(config),
       domain,
-      listed: !!site,
-      blockedNow: restrictedNow(config, site, now),
-      scheduleEndsAt: scheduled ? BL.scheduleEnd(config.schedules, now) : 0,
+      listed: !!rule,
+      via: rule ? rule.via : '',
+      blockedNow: !!rule && rule.restricted,
+      scheduleEndsAt: rule && rule.restricted && rule.scheduled ? BL.scheduleEnd(config.schedules, now) : 0,
       unlockedUntil: unlock && unlock.expiresAt > now ? unlock.expiresAt : 0,
       remainingTodayMs: remainingTodayMs(config, state, domain, now),
       dailyLimitMin: (siteFor(config, domain) || {}).dailyLimitMin || 0,
@@ -359,9 +409,9 @@ const handlers = {
       const { config, state } = await load();
       const now = Date.now();
       const domain = BL.normalizeDomain(msg.domain);
-      const site = siteFor(config, domain);
-      if (!site) return { ok: false, error: 'not_listed' };
-      if (!restrictedNow(config, site, now)) return { ok: true, expiresAt: 0, url: BL.safeReturnUrl(msg.url, domain) };
+      const rule = ruleFor(config, domain, now);
+      if (!rule) return { ok: false, error: 'not_listed' };
+      if (!rule.restricted) return { ok: true, expiresAt: 0, url: BL.safeReturnUrl(msg.url, domain) };
 
       const remaining = remainingTodayMs(config, state, domain, now);
       if (remaining !== null && remaining < 1000) return { ok: false, error: 'daily_limit' };
@@ -394,12 +444,27 @@ const handlers = {
   },
 
   /** Popup: overview. */
-  async popupState() {
+  async popupState(msg) {
     const { config, state } = await load();
     const now = Date.now();
     cleanupExpired(state, now);
+    const host = BL.hostFromUrl((msg && msg.url) || '');
+    const rule = host ? ruleFor(config, host, now) : null;
     return {
       configured: isConfigured(config),
+      allowlist: config.allowlistEnabled ? { active: allowlistActive(config, now), count: config.allowed.length } : null,
+      current: host
+        ? {
+            host,
+            allowed: !!BL.matchDomain(host, config.allowed || []),
+            rule: rule && {
+              domain: rule.domain,
+              via: rule.via,
+              restricted: rule.restricted,
+              until: !rule.scheduled ? 0 : rule.restricted ? BL.scheduleEnd(config.schedules, now) : BL.nextScheduleStart(config.schedules, now),
+            },
+          }
+        : null,
       adminUntil: state.adminUntil > now ? state.adminUntil : 0,
       domains: config.sites.map((s) => s.domain),
       sites: config.sites.map((s) => {
@@ -505,8 +570,7 @@ const handlers = {
         return check;
       }
       Object.assign(config, sanitizeSettings(msg.settings || {}, config));
-      const listed = new Set(config.sites.map((s) => s.domain));
-      for (const d of Object.keys(state.unlocks)) if (!listed.has(d)) finishUnlock(state, d, now);
+      for (const d of Object.keys(state.unlocks)) if (!ruleFor(config, d, now)) finishUnlock(state, d, now);
       await saveConfig(config);
       await saveState(state);
       scheduleExpiries(state, config);

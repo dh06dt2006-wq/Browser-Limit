@@ -12,6 +12,11 @@
   let scheduleTimer = null;
 
   $('domain').textContent = domain || '(không rõ)';
+  const fullHost = BL.hostFromUrl(targetUrl);
+  if (fullHost && fullHost.replace(/^www\./, '') !== domain) {
+    $('host').textContent = fullHost;
+    $('host').classList.remove('hidden');
+  }
   document.title = domain + ' bị chặn – Browser Limit';
 
   function show(id) {
@@ -77,11 +82,12 @@
       return;
     }
     clearTimeout(scheduleTimer);
+    const why = info.via === 'allowlist' ? 'Chế độ “Chỉ cho phép”: trang này không có trong danh sách được phép. ' : '';
     if (info.scheduleEndsAt) {
-      $('scheduleNote').textContent = 'Chặn theo lịch đến ' + BL.formatWhen(info.scheduleEndsAt, Date.now()) + '.';
+      $('scheduleNote').textContent = why + 'Chặn theo lịch đến ' + BL.formatWhen(info.scheduleEndsAt, Date.now()) + '.';
       scheduleTimer = setTimeout(refresh, Math.min(info.scheduleEndsAt - Date.now() + 500, 6 * 3600 * 1000));
     } else {
-      $('scheduleNote').textContent = '';
+      $('scheduleNote').textContent = why;
     }
     if (info.remainingTodayMs !== null) {
       $('quota').textContent =

@@ -21,6 +21,8 @@
     .day.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
     input[type="time"] { font: inherit; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
     .warn { color: var(--danger); }
+    .chip-del { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border-radius: 999px; background: var(--chip); border: 1px solid var(--border); font-weight: 600; }
+    .chip-del button { padding: 0 8px; background: transparent; color: var(--muted); border: 0; font-size: 16px; line-height: 1; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
     .check { display: flex; gap: 8px; align-items: center; font-weight: 600; margin-top: 16px; }
     .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
@@ -67,6 +69,27 @@
     <!-- Settings -->
     <div id="settings" class="hidden">
       <section class="card">
+        <h2>Chế độ “Chỉ cho phép”</h2>
+        <p class="muted">Khi bật: <b>mọi trang web đều bị chặn</b>, trừ các trang trong danh sách dưới đây (gồm cả tên miền con). Trang bị chặn vẫn mở được bằng mật khẩu và giới hạn thời gian như bình thường.</p>
+        <label class="check" style="margin-top:4px"><input type="checkbox" id="allowlistEnabled"> Bật chế độ chỉ cho phép</label>
+        <div class="row" style="margin-top:12px">
+          <span>Áp dụng:</span>
+          <select id="allowlistMode">
+            <option value="always">Luôn luôn</option>
+            <option value="schedule">Chỉ trong khung giờ của “Lịch chặn”</option>
+          </select>
+        </div>
+        <form id="allowForm" class="row" autocomplete="off" style="margin-top:12px">
+          <input type="text" id="newAllowed" class="grow" placeholder="vd: google.com, wikipedia.org, classroom.google.com">
+          <button type="submit">Thêm</button>
+        </form>
+        <p class="error" id="allowErr"></p>
+        <div class="chips" id="allowed"></div>
+        <p class="muted" id="emptyAllowed">Chưa có trang nào được phép, nên khi bật thì mọi trang đều bị chặn.</p>
+        <p class="muted" style="margin-top:12px">Mẹo: nhiều trang cần thêm tên miền phụ để đăng nhập/tải được, vd YouTube cần <code>youtube.com</code> và <code>accounts.google.com</code>. Nếu một trang được phép mà vẫn bị chuyển sang màn hình khoá, xem tên miền hiện trên màn hình đó rồi thêm vào đây.</p>
+      </section>
+
+      <section class="card">
         <h2>Danh sách trang bị chặn</h2>
         <p class="muted">Chặn cả tên miền con (chặn <code>facebook.com</code> sẽ chặn luôn <code>m.facebook.com</code>). “Giới hạn/ngày” = tổng số phút được mở khoá mỗi ngày, 0 = không giới hạn.</p>
         <form id="addForm" class="row" autocomplete="off">
@@ -86,7 +109,7 @@
         <p class="muted">Áp dụng cho các trang chọn “Theo lịch”. Trong khung giờ: bị chặn (cần mật khẩu để mở). Ngoài khung giờ: dùng tự do. Giờ kết thúc nhỏ hơn giờ bắt đầu nghĩa là qua đêm (vd 22:00 → 06:00).</p>
         <div id="schedules"></div>
         <p class="muted" id="emptySchedules">Chưa có khung giờ nào.</p>
-        <p class="warn hidden" id="scheduleWarn">Có trang đang chọn “Theo lịch” nhưng chưa có khung giờ nào, nên trang đó sẽ không bị chặn.</p>
+        <p class="warn hidden" id="scheduleWarn">Có mục đang chọn “Theo lịch” (trang chặn hoặc chế độ Chỉ cho phép) nhưng chưa có khung giờ nào, nên mục đó sẽ không có tác dụng.</p>
         <div class="row" style="margin-top:12px">
           <button type="button" class="secondary small" id="addWork">+ Giờ làm việc (T2–T6, 08:00–17:00)</button>
           <button type="button" class="secondary small" id="addNight">+ Ban đêm (hằng ngày, 22:00–06:00)</button>

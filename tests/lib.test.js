@@ -125,3 +125,14 @@ test('isManagementPage', () => {
     assert.equal(BL.isManagementPage(u), false, String(u));
   }
 });
+
+test('baseDomain', () => {
+  assert.equal(BL.baseDomain('m.youtube.com'), 'youtube.com');
+  assert.equal(BL.baseDomain('youtube.com'), 'youtube.com');
+  assert.equal(BL.baseDomain('a.b.vnexpress.net'), 'vnexpress.net');
+  assert.equal(BL.baseDomain('shop.abc.com.vn'), 'abc.com.vn');
+  assert.equal(BL.baseDomain('news.bbc.co.uk'), 'bbc.co.uk');
+  assert.equal(BL.baseDomain('www.tuoitre.vn'), 'tuoitre.vn');
+  assert.equal(BL.baseDomain('127.0.0.1'), '127.0.0.1');
+  assert.equal(BL.baseDomain('localhost'), 'localhost');
+});

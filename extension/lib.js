@@ -24,6 +24,21 @@
     return host;
   }
 
+  // Second-level labels that act as public suffixes under a 2-letter country TLD (co.uk, com.vn, ac.jp...).
+  const SLD = new Set(['co', 'com', 'net', 'org', 'edu', 'gov', 'ac', 'or', 'ne', 'go', 'gob', 'mil', 'info', 'biz', 'name', 'health', 'int']);
+
+  /** Registrable domain, approximately: m.youtube.com -> youtube.com, a.b.com.vn -> b.com.vn. */
+  function baseDomain(host) {
+    host = String(host || '').toLowerCase().replace(/\.$/, '');
+    if (!host.includes('.') || /^[\d.]+$/.test(host) || host.includes(':')) return host;
+    const parts = host.split('.');
+    if (parts.length <= 2) return host;
+    const tld = parts[parts.length - 1];
+    const sld = parts[parts.length - 2];
+    const keep = tld.length === 2 && SLD.has(sld) ? 3 : 2;
+    return parts.slice(-keep).join('.');
+  }
+
   /** Hostname of an http(s) URL, or '' for anything else. */
   function hostFromUrl(url) {
     try {
@@ -283,6 +298,7 @@
   }
 
   const BL = {
+    baseDomain,
     parseTime,
     scheduleWindows,
     inSchedule,

@@ -90,7 +90,9 @@
   }
 
   function updateScheduleWarn() {
-    const needs = settings.sites.some((x) => x.mode === 'schedule');
+    const needs =
+      settings.sites.some((x) => x.mode === 'schedule') ||
+      ($('allowlistEnabled').checked && $('allowlistMode').value === 'schedule');
     $('scheduleWarn').classList.toggle('hidden', !(needs && settings.schedules.length === 0));
   }
 
@@ -165,7 +167,52 @@
   $('addNight').addEventListener('click', () => addSchedule({ days: [0, 1, 2, 3, 4, 5, 6], start: '22:00', end: '06:00' }));
   $('addSchedule').addEventListener('click', () => addSchedule({ days: [1, 2, 3, 4, 5], start: '09:00', end: '12:00' }));
 
+  ['allowlistEnabled', 'allowlistMode'].forEach((id) =>
+    $(id).addEventListener('change', () => settings && updateScheduleWarn())
+  );
+
+  function renderAllowed() {
+    const box = $('allowed');
+    box.textContent = '';
+    $('emptyAllowed').classList.toggle('hidden', settings.allowed.length > 0);
+    settings.allowed.forEach((d, i) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip-del';
+      chip.append(document.createTextNode(d));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.title = 'Xoá';
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        settings.allowed.splice(i, 1);
+        markDirty();
+        renderAllowed();
+      });
+      chip.appendChild(del);
+      box.appendChild(chip);
+    });
+  }
+
+  $('allowForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    $('allowErr').textContent = '';
+    const bad = [];
+    for (const p of $('newAllowed').value.split(/[,\s]+/).filter(Boolean)) {
+      const d = BL.normalizeDomain(p);
+      if (!d) bad.push(p);
+      else if (!settings.allowed.includes(d)) settings.allowed.push(d);
+    }
+    if (bad.length) $('allowErr').textContent = 'Tên miền không hợp lệ: ' + bad.join(', ');
+    $('newAllowed').value = bad.join(', ');
+    markDirty();
+    renderAllowed();
+  });
+
   function renderSettings() {
+    settings.allowed = (settings.allowed || []).slice();
+    $('allowlistEnabled').checked = !!settings.allowlistEnabled;
+    $('allowlistMode').value = settings.allowlistMode || 'always';
+    renderAllowed();
     settings.schedules = (settings.schedules || []).map((x) => ({ days: x.days.slice(), start: x.start, end: x.end }));
     renderSites();
     renderSchedules();
@@ -184,6 +231,9 @@
     return {
       sites: settings.sites.map((s) => ({ domain: s.domain, dailyLimitMin: s.dailyLimitMin, mode: s.mode })),
       schedules: settings.schedules,
+      allowlistEnabled: $('allowlistEnabled').checked,
+      allowlistMode: $('allowlistMode').value,
+      allowed: settings.allowed,
       maxSessionMin: $('maxSession').value,
       presets: $('presets').value.split(/[,;\s]+/).filter(Boolean),
       showTimer: $('showTimer').checked,
@@ -246,7 +296,7 @@
     renderSites();
   });
 
-  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin', 'guardManagement', 'adminMinutes'].forEach((id) =>
+  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin', 'guardManagement', 'adminMinutes', 'allowlistEnabled', 'allowlistMode'].forEach((id) =>
     $(id).addEventListener('input', markDirty)
   );
 

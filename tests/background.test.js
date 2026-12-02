@@ -311,3 +311,85 @@ test('guard: can be turned off in settings', async () => {
   await settle();
   assert.equal(env.tabs.get(1), 'about:addons');
 });
+
+/* ------------------------------------------------------------ allowlist */
+async function allowlist(env, extra = {}) {
+  assert.equal((await env.send({ type: 'setup', password: 'pass1234' })).ok, true);
+  const res = await env.send({
+    type: 'saveSettings',
+    password: 'pass1234',
+    settings: Object.assign(
+      { sites: [{ domain: 'm.wikipedia.org' }], allowlistEnabled: true, allowed: ['https://www.Wikipedia.org/wiki', 'google.com', 'bad domain'] },
+      extra
+    ),
+  });
+  assert.equal(res.ok, true);
+  return res;
+}
+
+test('allowlist: everything except allowed sites is blocked', async () => {
+  const env = createEnv();
+  const res = await allowlist(env);
+  assert.deepEqual(res.settings.allowed, ['wikipedia.org', 'google.com']);
+  assert.equal(res.settings.allowlistEnabled, true);
+  const st = (u) => env.send({ type: 'status', url: u });
+  assert.equal((await st('https://en.wikipedia.org/wiki/Hanoi')).blocked, false);
+  assert.equal((await st('https://www.google.com/search?q=x')).blocked, false);
+  assert.equal((await st('https://example.com/')).blocked, true);
+  assert.equal((await st('https://www.youtube.com/')).domain, 'youtube.com');
+  // The blocklist still applies inside allowed sites.
+  assert.equal((await st('https://m.wikipedia.org/')).blocked, true);
+  // Non-web pages are never touched.
+  assert.equal((await st('chrome://newtab/')).blocked, false);
+
+  env.tabs.set(4, 'https://news.example.com/a');
+  env.listeners.beforeNav({ tabId: 4, frameId: 0, url: 'https://news.example.com/a' });
+  await settle();
+  assert.match(env.tabs.get(4), /blocked\.html\?domain=example\.com&/);
+  const info = await env.send({ type: 'blockedInfo', domain: 'example.com' });
+  assert.equal(info.via, 'allowlist');
+  assert.equal(info.blockedNow, true);
+});
+
+test('allowlist: other sites can be unlocked with the password for a while', async () => {
+  const env = createEnv();
+  await allowlist(env);
+  const ok = await env.send({ type: 'unlock', domain: 'youtube.com', password: 'pass1234', minutes: 10, url: 'https://www.youtube.com/watch?v=1' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.url, 'https://www.youtube.com/watch?v=1');
+  assert.equal((await env.send({ type: 'status', url: 'https://m.youtube.com/' })).blocked, false);
+  assert.equal((await env.send({ type: 'status', url: 'https://example.com/' })).blocked, true);
+});
+
+test('allowlist: schedule mode only applies inside windows', async () => {
+  const outside = createEnv();
+  await allowlist(outside, { allowlistMode: 'schedule', schedules: [windowAround(120, 180)] });
+  const st = await outside.send({ type: 'status', url: 'https://example.com/' });
+  assert.equal(st.blocked, false);
+  assert.ok(st.blockAt > Date.now(), 'page learns when allowlist mode starts');
+
+  const inside = createEnv();
+  await allowlist(inside, { allowlistMode: 'schedule', schedules: [windowAround(-60, 60)] });
+  assert.equal((await inside.send({ type: 'status', url: 'https://example.com/' })).blocked, true);
+  const info = await inside.send({ type: 'blockedInfo', domain: 'example.com' });
+  assert.ok(info.scheduleEndsAt > Date.now());
+});
+
+test('allowlist: disabled means normal blocklist behaviour', async () => {
+  const env = createEnv();
+  await allowlist(env, { allowlistEnabled: false });
+  assert.equal((await env.send({ type: 'status', url: 'https://example.com/' })).blocked, false);
+  assert.equal((await env.send({ type: 'status', url: 'https://m.wikipedia.org/' })).blocked, true);
+});
+
+test('allowlist: popup reports the current tab', async () => {
+  const env = createEnv();
+  await allowlist(env);
+  const a = await env.send({ type: 'popupState', url: 'https://en.wikipedia.org/' });
+  assert.equal(a.current.allowed, true);
+  assert.equal(a.current.rule, null);
+  assert.deepEqual(a.allowlist, { active: true, count: 2 });
+  const b = await env.send({ type: 'popupState', url: 'https://example.com/' });
+  assert.equal(b.current.rule.via, 'allowlist');
+  assert.equal(b.current.rule.restricted, true);
+});
