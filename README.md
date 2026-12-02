@@ -9,6 +9,7 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - Giới hạn tổng thời gian **mỗi ngày** cho từng trang (tuỳ chọn). Hết quota thì không mở được tới hôm sau, kể cả có mật khẩu.
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
+- **Chạy cả ở chế độ ẩn danh/riêng tư** (cần bật quyền một lần, xem bên dưới). Nếu chưa bật, popup và trang Cài đặt hiện cảnh báo đỏ kèm nút mở thẳng trang bật quyền. Trạng thái mở khoá dùng chung giữa cửa sổ thường và ẩn danh.
 - Mật khẩu lưu dạng hash PBKDF2‑SHA256 + salt, không lưu mật khẩu gốc.
 - Trạng thái mở khoá lưu theo mốc giờ tuyệt đối, nên đóng/mở lại trình duyệt không làm “reset” thời gian.
 
@@ -35,7 +36,7 @@ tests/            unit test (node --test)
 2. Bật **Developer mode**.
 3. Bấm **Load unpacked** → chọn thư mục `extension/`.
 4. Trang cài đặt tự mở → đặt mật khẩu → thêm các trang muốn chặn → **Lưu thay đổi**.
-5. (Nên làm) Trong chi tiết extension bật **Allow in Incognito**, nếu không ẩn danh sẽ không bị chặn.
+5. **Bật chạy ẩn danh:** bấm icon extension → nút **Mở cài đặt Chrome** trong ô cảnh báo đỏ (hoặc vào `chrome://extensions` → Browser Limit → Details) → bật **Allow in Incognito**. Trình duyệt không cho extension tự bật quyền này.
 
 ### Firefox (121+)
 - Thử nhanh: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → chọn `extension/manifest.json` (mất khi tắt Firefox).
@@ -62,6 +63,11 @@ npm test         # unit test logic chặn/mở khoá/quota/khoá nhập sai
 npm run build    # tạo dist/browser-limit-<version>.zip
 python3 scripts/make_icons.py   # vẽ lại icon
 ```
+
+## Về chế độ ẩn danh
+- Extension dùng `"incognito": "split"`: Chrome chạy một bản riêng cho cửa sổ ẩn danh để màn hình khoá hiển thị được trong tab ẩn danh (ở chế độ `spanning`, Chrome không cho mở trang của extension trong tab ẩn danh). Hai bản dùng chung dữ liệu nên mở khoá/khoá ở bên nào cũng áp dụng cho bên kia.
+- Firefox và Safari không có chế độ `split`; chúng dùng chung một bản và vẫn hiển thị màn hình khoá trong cửa sổ riêng tư.
+- Người dùng vẫn có thể tắt lại quyền ẩn danh. Để chặn hẳn: tắt chế độ ẩn danh bằng policy `IncognitoModeAvailability = 1` (Chrome/Edge), hoặc `PrivateBrowsingModeAvailability` / Screen Time trên Safari.
 
 ## Giới hạn cần biết
 Extension chỉ là một lớp “kỷ luật”: người dùng có quyền admin máy vẫn có thể gỡ/tắt extension, hoặc dùng trình duyệt khác chưa cài. Muốn chặt hơn:

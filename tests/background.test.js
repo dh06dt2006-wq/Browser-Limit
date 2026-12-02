@@ -23,6 +23,7 @@ function createEnv() {
       openOptionsPage: () => {},
     },
     storage: {
+      onChanged: on('storageChanged'),
       local: {
         get: async (keys) => {
           const out = {};

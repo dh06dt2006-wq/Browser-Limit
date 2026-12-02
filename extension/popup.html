@@ -15,8 +15,10 @@
     header img { width: 24px; height: 24px; }
   </style>
 </head>
-<body>
+<body data-popup="1">
   <header><img src="icons/icon48.png" alt=""><h2 style="margin:0">Browser Limit</h2></header>
+
+  <div id="incognitoBanner" class="banner hidden"></div>
 
   <div id="notConfigured" class="card hidden">
     <p>Chưa đặt mật khẩu. Hãy mở cài đặt để bắt đầu.</p>
@@ -44,5 +46,6 @@
 
   <script src="lib.js"></script>
   <script src="popup.js"></script>
+  <script src="incognito-banner.js"></script>
 </body>
 </html>

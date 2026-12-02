@@ -233,6 +233,44 @@
 
   const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
+  /**
+   * How to enable private/incognito mode for this browser.
+   * `url` is a settings page the extension may open itself (Chromium only).
+   */
+  function incognitoHelp(extensionId, extUrl, userAgent) {
+    const ua = userAgent || '';
+    if (/^moz-extension:/.test(extUrl)) {
+      return {
+        browser: 'Firefox',
+        url: '',
+        steps: 'Mở about:addons → Browser Limit → mục “Run in Private Windows” chọn Allow.',
+      };
+    }
+    if (/^safari-web-extension:/.test(extUrl)) {
+      return {
+        browser: 'Safari',
+        url: '',
+        steps: 'Safari → Settings → Extensions → Browser Limit → bật “Allow in Private Browsing”.',
+      };
+    }
+    let scheme = 'chrome';
+    let name = 'Chrome';
+    if (/Edg\//.test(ua)) {
+      scheme = 'edge';
+      name = 'Edge';
+    } else if (/OPR\//.test(ua)) {
+      scheme = 'opera';
+      name = 'Opera';
+    } else if (/coc_coc_browser/i.test(ua)) {
+      name = 'Cốc Cốc';
+    }
+    return {
+      browser: name,
+      url: scheme + '://extensions/?id=' + extensionId,
+      steps: 'Trong trang chi tiết extension, bật “Allow in Incognito” (Cho phép ở chế độ ẩn danh).',
+    };
+  }
+
   const BL = {
     parseTime,
     scheduleWindows,
@@ -243,6 +281,7 @@
     formatTime,
     formatWhen,
     DAY_NAMES,
+    incognitoHelp,
     normalizeDomain,
     hostFromUrl,
     matchDomain,

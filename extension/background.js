@@ -495,6 +495,14 @@ ext.alarms.onAlarm.addListener(() => {
   tick();
 });
 
+// In "split" incognito mode a second copy of this script serves private windows.
+// Both share storage, so react to the other copy's changes (unlock, lock, settings).
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !(changes.state || changes.config)) return;
+  load().then(({ config, state }) => scheduleExpiries(state, config));
+  enforceAll();
+});
+
 function boot() {
   ext.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
   tick();

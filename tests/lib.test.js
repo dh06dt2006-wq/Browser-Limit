@@ -103,3 +103,14 @@ test('formatWhen', () => {
   assert.equal(BL.formatWhen(at(8, 8), at(7, 18)), '08:00 ngày mai');
   assert.equal(BL.formatWhen(at(14, 8), at(11, 18)), '08:00 T2');
 });
+
+test('incognitoHelp per browser', () => {
+  const chromeUA = 'Mozilla/5.0 ... Chrome/131.0 Safari/537.36';
+  assert.equal(BL.incognitoHelp('abc', 'chrome-extension://abc/', chromeUA).url, 'chrome://extensions/?id=abc');
+  assert.equal(BL.incognitoHelp('abc', 'chrome-extension://abc/', chromeUA + ' Edg/131.0').url, 'edge://extensions/?id=abc');
+  assert.equal(BL.incognitoHelp('abc', 'chrome-extension://abc/', chromeUA + ' OPR/115.0').url, 'opera://extensions/?id=abc');
+  const ff = BL.incognitoHelp('x', 'moz-extension://uuid/', 'Firefox/133.0');
+  assert.equal(ff.browser, 'Firefox');
+  assert.equal(ff.url, '');
+  assert.equal(BL.incognitoHelp('x', 'safari-web-extension://uuid/', 'Safari').browser, 'Safari');
+});
