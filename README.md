@@ -67,7 +67,7 @@ python3 scripts/make_icons.py   # vẽ lại icon
 ## Về chế độ ẩn danh
 - Extension dùng `"incognito": "split"`: Chrome chạy một bản riêng cho cửa sổ ẩn danh để màn hình khoá hiển thị được trong tab ẩn danh (ở chế độ `spanning`, Chrome không cho mở trang của extension trong tab ẩn danh). Hai bản dùng chung dữ liệu nên mở khoá/khoá ở bên nào cũng áp dụng cho bên kia.
 - Firefox và Safari không có chế độ `split`; chúng dùng chung một bản và vẫn hiển thị màn hình khoá trong cửa sổ riêng tư.
-- Người dùng vẫn có thể tắt lại quyền ẩn danh. Để chặn hẳn: tắt chế độ ẩn danh bằng policy `IncognitoModeAvailability = 1` (Chrome/Edge), hoặc `PrivateBrowsingModeAvailability` / Screen Time trên Safari.
+- Người dùng vẫn có thể tắt lại quyền ẩn danh. Để chặn hẳn: tắt chế độ ẩn danh bằng policy `IncognitoModeAvailability = 1` (Chrome/Edge), trên Safari bật Screen Time → Content & Privacy → giới hạn nội dung web (Safari sẽ tắt duyệt web riêng tư).
 
 ## Giới hạn cần biết
 Extension chỉ là một lớp “kỷ luật”: người dùng có quyền admin máy vẫn có thể gỡ/tắt extension, hoặc dùng trình duyệt khác chưa cài. Muốn chặt hơn:
