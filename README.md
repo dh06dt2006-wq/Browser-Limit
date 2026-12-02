@@ -54,7 +54,7 @@ npm run safari          # = xcrun safari-web-extension-converter extension ...
 1. Mở `safari/Browser Limit/Browser Limit.xcodeproj` trong Xcode, chọn target macOS → **Run**.
 2. Safari → Settings → Advanced → bật **Show features for web developers**; Develop → **Allow Unsigned Extensions** (khi chưa ký bằng Apple Developer ID).
 3. Safari → Settings → Extensions → bật Browser Limit, phần quyền chọn **Always Allow on Every Website** (nếu không cấp quyền mọi website, Safari sẽ không cho extension chặn).
-4. iOS: chạy target iOS lên iPhone, rồi Settings → Safari → Extensions → bật Browser Limit và cho phép All Websites.
+4. **iPhone/iPad:** xem hướng dẫn chi tiết từng bước ở [docs/ios.md](docs/ios.md) (build bằng Xcode, bật extension, khoá bằng Screen Time).
 
 ## Sử dụng
 - **Popup** (bấm icon): xem trang hiện tại có bị chặn không, “Chặn trang này”, danh sách trang đang mở khoá + thời gian còn lại, nút **Khoá** ngay.

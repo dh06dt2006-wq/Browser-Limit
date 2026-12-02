@@ -13,3 +13,4 @@ xcrun safari-web-extension-converter extension \
   --bundle-identifier "${BUNDLE_ID:-com.example.browserlimit}" \
   --no-open "$@"
 echo "Open safari/Browser Limit/Browser Limit.xcodeproj in Xcode, then Product > Run."
+echo "iPhone/iPad: see docs/ios.md for signing, Developer Mode and Screen Time setup."
