@@ -5,6 +5,12 @@
   let data = null;
   let tabHost = '';
 
+  function renderAdmin() {
+    const left = (data.adminUntil || 0) - Date.now();
+    $('admin').classList.toggle('hidden', left <= 0);
+    if (left > 0) $('adminLeft').textContent = 'còn ' + BL.formatClock(left);
+  }
+
   function renderUnlocks() {
     const box = $('unlocks');
     box.textContent = '';
@@ -69,11 +75,17 @@
     $('count').textContent = data.configured ? data.domains.length + ' trang trong danh sách chặn' : '';
     renderCurrent();
     renderUnlocks();
+    renderAdmin();
   }
 
   $('openOptions').addEventListener('click', () => {
     ext.runtime.openOptionsPage();
     window.close();
+  });
+
+  $('adminLock').addEventListener('click', async () => {
+    await ext.runtime.sendMessage({ type: 'adminLock' });
+    load();
   });
 
   $('lockAll').addEventListener('click', async () => {
@@ -91,6 +103,10 @@
     const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
     tabHost = tab ? BL.normalizeDomain(BL.hostFromUrl(tab.url || '')) : '';
     await load();
-    setInterval(() => data && renderUnlocks(), 1000);
+    setInterval(() => {
+      if (!data) return;
+      renderUnlocks();
+      renderAdmin();
+    }, 1000);
   })();
 })();

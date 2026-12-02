@@ -20,6 +20,8 @@ const DEFAULT_CONFIG = {
   maxSessionMin: 60,
   presets: [5, 15, 30, 60],
   showTimer: true,
+  guardManagement: true, // password-protect the browser's extension manager pages
+  adminMinutes: 5,
   maxAttempts: 5,
   lockoutMin: 5,
 };
@@ -28,11 +30,13 @@ const DEFAULT_STATE = {
   unlocks: {}, // domain -> { start, expiresAt }
   usage: { date: '', used: {} }, // used: domain -> ms used today
   failed: { count: 0, until: 0 },
+  adminUntil: 0, // extension manager pages are open until this time
 };
 
 const TICK_ALARM = 'tick';
 const EXPIRE_PREFIX = 'expire:';
 const SCHEDULE_ALARM = 'schedule';
+const ADMIN_ALARM = 'admin';
 
 /* ------------------------------------------------------------------ storage */
 
@@ -52,6 +56,7 @@ async function load() {
     unlocks: Object.assign({}, raw.unlocks || {}),
     usage: raw.usage && raw.usage.used ? raw.usage : { date: '', used: {} },
     failed: Object.assign({ count: 0, until: 0 }, raw.failed || {}),
+    adminUntil: raw.adminUntil || 0,
   };
   const today = BL.dayKey(Date.now());
   if (state.usage.date !== today) state.usage = { date: today, used: {} };
@@ -152,9 +157,28 @@ function blockedPageUrl(url, domain) {
   );
 }
 
+function guardedNow(config, state, now) {
+  return isConfigured(config) && config.guardManagement && !(state.adminUntil > now);
+}
+
+function guardPageUrl(url) {
+  return ext.runtime.getURL('guard.html') + '?url=' + encodeURIComponent(url);
+}
+
 async function enforceTab(tabId, url, ctx) {
   if (tabId == null || tabId < 0 || !url) return;
   const { config, state } = ctx || (await load());
+  if (BL.isManagementPage(url)) {
+    if (guardedNow(config, state, Date.now())) {
+      try {
+        await ext.tabs.update(tabId, { url: guardPageUrl(url) });
+      } catch (e) {
+        // Some browsers refuse to navigate away from internal pages; close it instead.
+        Promise.resolve(ext.tabs.remove(tabId)).catch(() => {});
+      }
+    }
+    return;
+  }
   const st = statusFor(config, state, url, Date.now());
   if (st.blocked) {
     try {
@@ -175,6 +199,7 @@ function scheduleExpiries(state, config) {
   for (const [domain, unlock] of Object.entries(state.unlocks)) {
     ext.alarms.create(EXPIRE_PREFIX + domain, { when: Math.max(Date.now() + 1000, unlock.expiresAt) });
   }
+  if (state.adminUntil > Date.now()) ext.alarms.create(ADMIN_ALARM, { when: state.adminUntil + 200 });
   const next = config ? BL.nextScheduleChange(config.schedules, Date.now()) : 0;
   if (next) ext.alarms.create(SCHEDULE_ALARM, { when: next + 500 });
   else if (config) ext.alarms.clear(SCHEDULE_ALARM);
@@ -237,6 +262,8 @@ function publicSettings(config, state, now) {
     maxSessionMin: config.maxSessionMin,
     presets: config.presets,
     showTimer: config.showTimer,
+    guardManagement: config.guardManagement,
+    adminMinutes: config.adminMinutes,
     maxAttempts: config.maxAttempts,
     lockoutMin: config.lockoutMin,
   };
@@ -281,6 +308,8 @@ function sanitizeSettings(input, current) {
     maxSessionMin,
     presets,
     showTimer: input.showTimer !== false,
+    guardManagement: input.guardManagement !== false,
+    adminMinutes: BL.clampInt(input.adminMinutes, 1, 60, current.adminMinutes),
     maxAttempts: BL.clampInt(input.maxAttempts, 1, 50, current.maxAttempts),
     lockoutMin: BL.clampInt(input.lockoutMin, 1, 1440, current.lockoutMin),
   };
@@ -371,6 +400,7 @@ const handlers = {
     cleanupExpired(state, now);
     return {
       configured: isConfigured(config),
+      adminUntil: state.adminUntil > now ? state.adminUntil : 0,
       domains: config.sites.map((s) => s.domain),
       sites: config.sites.map((s) => {
         const scheduled = usesSchedule(s);
@@ -418,6 +448,40 @@ const handlers = {
       await saveConfig(config);
       return { ok: true };
     });
+  },
+
+  /** Guard page: open the extension manager for a few minutes. */
+  async adminUnlock(msg) {
+    return exclusive(async () => {
+      const { config, state } = await load();
+      const now = Date.now();
+      const check = await checkPassword(config, state, msg.password, now);
+      if (check.ok) state.adminUntil = now + config.adminMinutes * 60000;
+      await saveState(state);
+      if (!check.ok) return check;
+      scheduleExpiries(state, config);
+      return { ok: true, until: state.adminUntil };
+    });
+  },
+
+  async adminLock() {
+    await exclusive(async () => {
+      const { state } = await load();
+      state.adminUntil = 0;
+      await saveState(state);
+    });
+    await enforceAll();
+    return { ok: true };
+  },
+
+  async guardInfo() {
+    const { config, state } = await load();
+    const now = Date.now();
+    return {
+      guarded: guardedNow(config, state, now),
+      adminMinutes: config.adminMinutes,
+      lockedOutUntil: state.failed.until > now ? state.failed.until : 0,
+    };
   },
 
   /** Options page login: returns settings when the password is right. */

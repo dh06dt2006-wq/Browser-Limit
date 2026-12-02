@@ -231,6 +231,17 @@
     return t + ' ' + DAY_NAMES[new Date(ts).getDay()];
   }
 
+  /**
+   * Browser pages that can disable/remove extensions or tamper with them
+   * (extension manager, debugging/inspect pages).
+   */
+  const MANAGEMENT_PAGE =
+    /^(?:(?:chrome|edge|brave|opera|vivaldi|coccoc|browser):\/\/(?:extensions|inspect|serviceworker-internals)|about:(?:addons|debugging|serviceworkers))/i;
+
+  function isManagementPage(url) {
+    return MANAGEMENT_PAGE.test(String(url || ''));
+  }
+
   const DAY_NAMES = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 
   /**
@@ -282,6 +293,7 @@
     formatWhen,
     DAY_NAMES,
     incognitoHelp,
+    isManagementPage,
     normalizeDomain,
     hostFromUrl,
     matchDomain,

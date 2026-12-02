@@ -44,6 +44,7 @@ function createEnv() {
     tabs: {
       query: async () => [...tabs.entries()].map(([id, url]) => ({ id, url })),
       update: async (id, { url }) => tabs.set(id, url),
+      remove: async (id) => tabs.delete(id),
       onUpdated: on('tabUpdated'),
     },
     webNavigation: { onBeforeNavigate: on('beforeNav'), onCommitted: on('committed') },
@@ -272,4 +273,41 @@ test('schedule: tabs on a schedule site get blocked when the window starts', asy
   });
   await settle();
   assert.match(env.tabs.get(5), /blocked\.html\?domain=youtube\.com/);
+});
+
+test('guard: extension manager needs the password, then opens for a while', async () => {
+  const env = createEnv();
+  // Not configured yet: never guarded (so the user can't lock themselves out of setup).
+  env.tabs.set(1, 'chrome://extensions/');
+  env.listeners.tabUpdated(1, { url: 'chrome://extensions/' });
+  await settle();
+  assert.equal(env.tabs.get(1), 'chrome://extensions/');
+
+  await configured(env);
+  env.listeners.tabUpdated(1, { url: 'chrome://extensions/?id=x' });
+  await settle();
+  assert.match(env.tabs.get(1), /^chrome-extension:\/\/self\/guard\.html\?url=chrome%3A%2F%2Fextensions/);
+
+  assert.equal((await env.send({ type: 'adminUnlock', password: 'bad' })).error, 'wrong_password');
+  const ok = await env.send({ type: 'adminUnlock', password: 'pass1234' });
+  assert.equal(ok.ok, true);
+  assert.equal(Math.round((ok.until - Date.now()) / 60000), 5);
+  env.tabs.set(2, 'chrome://extensions/');
+  env.listeners.tabUpdated(2, { url: 'chrome://extensions/' });
+  await settle();
+  assert.equal(env.tabs.get(2), 'chrome://extensions/', 'open during the admin window');
+
+  await env.send({ type: 'adminLock' });
+  assert.match(env.tabs.get(2), /guard\.html/, 're-guarded when the window is closed');
+});
+
+test('guard: can be turned off in settings', async () => {
+  const env = createEnv();
+  await configured(env);
+  const res = await env.send({ type: 'saveSettings', password: 'pass1234', settings: { sites: [], guardManagement: false } });
+  assert.equal(res.settings.guardManagement, false);
+  env.tabs.set(1, 'about:addons');
+  env.listeners.tabUpdated(1, { url: 'about:addons' });
+  await settle();
+  assert.equal(env.tabs.get(1), 'about:addons');
 });

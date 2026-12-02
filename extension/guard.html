@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trang quản lý extension đang được bảo vệ</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+    main { width: 100%; max-width: 440px; }
+    .lock { font-size: 44px; text-align: center; margin-bottom: 4px; }
+    .center { text-align: center; }
+    #btn { width: 100%; margin-top: 16px; padding: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="lock">🛡️</div>
+      <h1 class="center">Trang quản lý extension đang được bảo vệ</h1>
+      <p class="center muted">Browser Limit chặn trang này để không thể tắt hoặc gỡ extension khi chưa có mật khẩu.</p>
+      <p class="center muted" style="word-break:break-all"><code id="target"></code></p>
+
+      <div id="lockedOut" class="hidden">
+        <p class="center">Nhập sai mật khẩu quá nhiều lần. Thử lại sau <b class="mono" id="lockoutClock"></b>.</p>
+      </div>
+
+      <form id="form" autocomplete="off">
+        <label for="password">Mật khẩu</label>
+        <input type="password" id="password" required autofocus>
+        <button type="submit" id="btn">Mở trong <span id="mins">5</span> phút</button>
+        <p class="error" id="error"></p>
+      </form>
+    </div>
+    <p class="center muted">Hết thời gian, trang quản lý sẽ tự khoá lại.</p>
+  </main>
+  <script src="lib.js"></script>
+  <script src="guard.js"></script>
+</body>
+</html>

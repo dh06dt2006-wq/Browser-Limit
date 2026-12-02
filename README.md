@@ -10,6 +10,7 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
 - **Chạy cả ở chế độ ẩn danh/riêng tư** (cần bật quyền một lần, xem bên dưới). Nếu chưa bật, popup và trang Cài đặt hiện cảnh báo đỏ kèm nút mở thẳng trang bật quyền. Trạng thái mở khoá dùng chung giữa cửa sổ thường và ẩn danh.
+- **Chốt chặn không cho tự tắt/gỡ** (2 lớp, xem mục “Khoá không cho tắt/gỡ extension”).
 - Mật khẩu lưu dạng hash PBKDF2‑SHA256 + salt, không lưu mật khẩu gốc.
 - Trạng thái mở khoá lưu theo mốc giờ tuyệt đối, nên đóng/mở lại trình duyệt không làm “reset” thời gian.
 
@@ -24,6 +25,8 @@ extension/        mã nguồn extension (Manifest V3, dùng chung cho mọi trì
   popup.html/js   popup trên thanh công cụ
   options.html/js trang cài đặt
   lib.js          hàm dùng chung
+  guard.html/js    trang chặn chrome://extensions, about:addons... (cần mật khẩu)
+policies/         script cài policy để KHÔNG thể tắt/gỡ extension (Windows/macOS/Linux)
 scripts/build.sh  đóng gói zip vào dist/
 scripts/safari.sh chuyển thành app Safari (cần macOS + Xcode)
 tests/            unit test (node --test)
@@ -63,6 +66,35 @@ npm test         # unit test logic chặn/mở khoá/quota/khoá nhập sai
 npm run build    # tạo dist/browser-limit-<version>.zip
 python3 scripts/make_icons.py   # vẽ lại icon
 ```
+
+## Khoá không cho tắt/gỡ extension
+
+Bản thân một extension **không thể** ngăn trình duyệt tắt hay gỡ nó: nút tắt/gỡ là của trình duyệt. Vì vậy có 2 lớp:
+
+### Lớp 1 – có sẵn trong extension (bật mặc định)
+Các trang quản lý extension bị thay bằng màn hình yêu cầu mật khẩu: `chrome://extensions`, `edge://extensions`, `brave://extensions`, `opera://extensions`, `chrome://inspect`, `chrome://serviceworker-internals`, `about:addons`, `about:debugging`. Nhập đúng mật khẩu → mở được trong 5 phút (chỉnh được), hết giờ tự khoá lại; popup có nút **Khoá** để đóng sớm. Tắt/bật lớp này cần mật khẩu (Cài đặt → Bảo vệ).
+
+Lớp này chặn đường thông thường, nhưng vẫn còn lối khác: chuột phải icon → “Remove from Chrome”, mở DevTools (F12) trên trang của extension, dùng trình duyệt/profile khác.
+
+### Lớp 2 – policy của hệ điều hành (khoá thật)
+Policy “cài bắt buộc” (force-install) làm trình duyệt **ẩn hẳn nút tắt và nút gỡ**; muốn bỏ phải có **quyền admin của máy**. Script trong `policies/` đồng thời:
+- tắt chế độ khách và tạo profile mới (để không lách bằng profile trống),
+- tắt ẩn danh/InPrivate/Tor của Brave (thêm `--keep-incognito` / `-KeepIncognito` nếu muốn giữ),
+- cấm DevTools trên trang của extension (để không sửa dữ liệu qua F12).
+
+**Chuẩn bị:** Chrome/Edge trên Windows và macOS (máy cá nhân, không thuộc domain/MDM) chỉ cho cài bắt buộc extension **từ Chrome Web Store**. Hãy đăng Browser Limit lên Chrome Web Store ở chế độ *Unlisted* (phí đăng ký developer 5 USD, một lần) và lấy **ID** 32 ký tự. Edge và Brave dùng được luôn ID này. Firefox: ký file `.xpi` miễn phí trên addons.mozilla.org (chọn “On your own”), đặt ở một URL `https://` hoặc `file://`.
+
+| Hệ điều hành | Cài | Gỡ |
+|---|---|---|
+| Windows | PowerShell *Run as Administrator*: `.\policies\install-windows.ps1 -ExtensionId <ID> [-FirefoxXpi <URL>]` | thêm `-Uninstall` |
+| macOS | `./policies/make-macos-profile.sh --id <ID> [--firefox-xpi <URL>]` → nhấp đúp `BrowserLimit.mobileconfig` → System Settings → Privacy & Security → Profiles → Install (cần mật khẩu admin) | xoá profile “Browser Limit lock” ở cùng chỗ |
+| Linux | `sudo ./policies/install-linux.sh --id <ID> [--firefox-xpi <URL>]` | `sudo ./policies/install-linux.sh --uninstall` |
+
+Khởi động lại trình duyệt rồi kiểm tra ở `chrome://policy` / `edge://policy` / `about:policies`.
+
+**Quan trọng:** chốt chặn chỉ chắc khi bạn **không có quyền admin** trên máy hằng ngày. Cách làm: dùng tài khoản Standard để dùng hằng ngày, còn mật khẩu tài khoản admin (và mật khẩu Browser Limit) đưa cho người khác giữ. Nhớ áp policy cho mọi trình duyệt có trên máy, hoặc gỡ các trình duyệt không dùng.
+
+**Safari:** macOS/iOS không có policy khoá extension Safari cho máy cá nhân. Hãy dùng thêm Screen Time → Content & Privacy → giới hạn nội dung web, với passcode Screen Time do người khác giữ.
 
 ## Về chế độ ẩn danh
 - Extension dùng `"incognito": "split"`: Chrome chạy một bản riêng cho cửa sổ ẩn danh để màn hình khoá hiển thị được trong tab ẩn danh (ở chế độ `spanning`, Chrome không cho mở trang của extension trong tab ẩn danh). Hai bản dùng chung dữ liệu nên mở khoá/khoá ở bên nào cũng áp dụng cho bên kia.

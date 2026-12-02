@@ -114,3 +114,14 @@ test('incognitoHelp per browser', () => {
   assert.equal(ff.url, '');
   assert.equal(BL.incognitoHelp('x', 'safari-web-extension://uuid/', 'Safari').browser, 'Safari');
 });
+
+test('isManagementPage', () => {
+  for (const u of ['chrome://extensions/', 'chrome://extensions/?id=abc', 'edge://extensions', 'brave://extensions',
+    'opera://extensions', 'chrome://inspect/#extensions', 'about:addons', 'about:debugging#/runtime/this-firefox',
+    'CHROME://EXTENSIONS']) {
+    assert.equal(BL.isManagementPage(u), true, u);
+  }
+  for (const u of ['chrome://settings', 'https://chrome.google.com/extensions', 'about:blank', '', null]) {
+    assert.equal(BL.isManagementPage(u), false, String(u));
+  }
+});

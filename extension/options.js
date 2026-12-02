@@ -174,6 +174,8 @@
     $('showTimer').checked = settings.showTimer;
     $('maxAttempts').value = settings.maxAttempts;
     $('lockoutMin').value = settings.lockoutMin;
+    $('guardManagement').checked = settings.guardManagement;
+    $('adminMinutes').value = settings.adminMinutes;
     dirty = false;
     $('saveMsg').textContent = '';
   }
@@ -187,6 +189,8 @@
       showTimer: $('showTimer').checked,
       maxAttempts: $('maxAttempts').value,
       lockoutMin: $('lockoutMin').value,
+      guardManagement: $('guardManagement').checked,
+      adminMinutes: $('adminMinutes').value,
     };
   }
 
@@ -242,7 +246,7 @@
     renderSites();
   });
 
-  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin'].forEach((id) =>
+  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin', 'guardManagement', 'adminMinutes'].forEach((id) =>
     $(id).addEventListener('input', markDirty)
   );
 
