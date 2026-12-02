@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cài đặt – Browser Limit</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    main { max-width: 680px; margin: 0 auto; padding: 24px 16px 48px; }
+    header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+    header img { width: 40px; height: 40px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    td.domain { font-weight: 600; word-break: break-all; }
+    td input[type="number"] { width: 90px; padding: 6px 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+    .check { display: flex; gap: 8px; align-items: center; font-weight: 600; margin-top: 16px; }
+    .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+    .sticky { position: sticky; bottom: 0; background: var(--bg); padding: 12px 0; border-top: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon128.png" alt="">
+      <div>
+        <h1 style="margin:0">Browser Limit</h1>
+        <div class="muted">Chặn trang web, mở khoá bằng mật khẩu, tự khoá khi hết giờ.</div>
+      </div>
+    </header>
+
+    <!-- First run -->
+    <section id="setup" class="card hidden">
+      <h2>Đặt mật khẩu</h2>
+      <p class="muted">Mật khẩu này dùng để mở khoá trang bị chặn và để thay đổi cài đặt. Hãy để người khác (phụ huynh, bạn bè...) giữ nếu bạn muốn tự kỷ luật.</p>
+      <form id="setupForm" autocomplete="off">
+        <label for="setupPw">Mật khẩu (ít nhất 4 ký tự)</label>
+        <input type="password" id="setupPw" required minlength="4">
+        <label for="setupPw2">Nhập lại mật khẩu</label>
+        <input type="password" id="setupPw2" required minlength="4">
+        <div class="actions"><button type="submit">Lưu mật khẩu</button></div>
+        <p class="error" id="setupErr"></p>
+      </form>
+    </section>
+
+    <!-- Login -->
+    <section id="login" class="card hidden">
+      <h2>Nhập mật khẩu để chỉnh cài đặt</h2>
+      <form id="loginForm" autocomplete="off">
+        <input type="password" id="loginPw" required autofocus>
+        <div class="actions"><button type="submit">Đăng nhập</button></div>
+        <p class="error" id="loginErr"></p>
+      </form>
+      <p class="muted">Không cần mật khẩu để <b>thêm</b> trang chặn: bấm biểu tượng extension → “Chặn trang này”.</p>
+    </section>
+
+    <!-- Settings -->
+    <div id="settings" class="hidden">
+      <section class="card">
+        <h2>Danh sách trang bị chặn</h2>
+        <p class="muted">Chặn cả tên miền con (chặn <code>facebook.com</code> sẽ chặn luôn <code>m.facebook.com</code>). “Giới hạn/ngày” = tổng số phút được mở khoá mỗi ngày, 0 = không giới hạn.</p>
+        <form id="addForm" class="row" autocomplete="off">
+          <input type="text" id="newDomain" class="grow" placeholder="vd: youtube.com, facebook.com, tiktok.com">
+          <button type="submit">Thêm</button>
+        </form>
+        <p class="error" id="addErr"></p>
+        <table>
+          <thead><tr><th>Trang web</th><th>Giới hạn/ngày (phút)</th><th>Đã dùng hôm nay</th><th></th></tr></thead>
+          <tbody id="sites"></tbody>
+        </table>
+        <p class="muted" id="emptySites">Chưa có trang nào.</p>
+      </section>
+
+      <section class="card">
+        <h2>Thời gian mở khoá</h2>
+        <div class="grid">
+          <div>
+            <label for="maxSession">Mỗi lần mở khoá tối đa (phút)</label>
+            <input type="number" id="maxSession" min="1" max="1440">
+          </div>
+          <div>
+            <label for="presets">Các lựa chọn nhanh (phút, cách nhau dấu phẩy)</label>
+            <input type="text" id="presets" placeholder="5, 15, 30, 60">
+          </div>
+        </div>
+        <label class="check"><input type="checkbox" id="showTimer"> Hiện đồng hồ đếm ngược trên trang đang mở khoá</label>
+      </section>
+
+      <section class="card">
+        <h2>Chống đoán mật khẩu</h2>
+        <div class="grid">
+          <div>
+            <label for="maxAttempts">Số lần nhập sai tối đa</label>
+            <input type="number" id="maxAttempts" min="1" max="50">
+          </div>
+          <div>
+            <label for="lockoutMin">Khoá nhập trong (phút)</label>
+            <input type="number" id="lockoutMin" min="1" max="1440">
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Đổi mật khẩu</h2>
+        <form id="pwForm" autocomplete="off">
+          <div class="grid">
+            <div><label for="newPw">Mật khẩu mới</label><input type="password" id="newPw" minlength="4" required></div>
+            <div><label for="newPw2">Nhập lại</label><input type="password" id="newPw2" minlength="4" required></div>
+          </div>
+          <div class="actions"><button type="submit" class="secondary">Đổi mật khẩu</button></div>
+          <p class="error" id="pwErr"></p>
+          <p class="success hidden" id="pwOk">Đã đổi mật khẩu.</p>
+        </form>
+      </section>
+
+      <div class="sticky">
+        <div class="actions" style="margin-top:0;align-items:center">
+          <span class="muted" id="saveMsg" style="margin-right:auto"></span>
+          <button id="logout" class="secondary">Khoá cài đặt</button>
+          <button id="save">Lưu thay đổi</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="lib.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

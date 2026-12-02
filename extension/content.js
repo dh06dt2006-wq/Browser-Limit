@@ -1,0 +1,126 @@
+/*
+ * Runs on every http(s) page. Shows a small countdown on unlocked sites and
+ * asks the background to re-block the tab the moment the time runs out.
+ */
+(function () {
+  'use strict';
+  if (window.top !== window) return;
+  const ext = globalThis.browser || globalThis.chrome;
+
+  let host = null; // shadow host element
+  let label = null;
+  let expiresAt = 0;
+  let hidden = false;
+  let timer = null;
+
+  function send(msg) {
+    try {
+      return Promise.resolve(ext.runtime.sendMessage(msg)).catch(() => null);
+    } catch (e) {
+      return Promise.resolve(null); // extension reloaded / context invalidated
+    }
+  }
+
+  function pad(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function clock(ms) {
+    const t = Math.max(0, Math.ceil(ms / 1000));
+    const h = Math.floor(t / 3600);
+    const m = Math.floor((t % 3600) / 60);
+    const s = t % 60;
+    return h ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
+  }
+
+  function ensurePill(domain) {
+    if (host) return;
+    host = document.createElement('browser-limit-timer');
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML =
+      '<style>' +
+      ':host{all:initial}' +
+      '.pill{position:fixed;z-index:2147483647;right:16px;bottom:16px;display:flex;align-items:center;gap:8px;' +
+      'font:600 13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#fff;' +
+      'background:rgba(17,24,39,.88);padding:8px 10px 8px 12px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.25);' +
+      'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);user-select:none}' +
+      '.pill.warn{background:rgba(185,28,28,.92)}' +
+      '.t{font-variant-numeric:tabular-nums}' +
+      'button{all:unset;cursor:pointer;opacity:.7;padding:0 2px;font-size:15px}' +
+      'button:hover{opacity:1}' +
+      '</style>' +
+      '<div class="pill" part="pill"><span>⏳</span><span class="d"></span><span class="t"></span>' +
+      '<button title="Ẩn">×</button></div>';
+    root.querySelector('.d').textContent = domain;
+    label = root.querySelector('.t');
+    root.querySelector('button').addEventListener('click', () => {
+      hidden = true;
+      removePill();
+    });
+    host._pill = root.querySelector('.pill');
+    (document.body || document.documentElement).appendChild(host);
+  }
+
+  function removePill() {
+    if (host) host.remove();
+    host = null;
+    label = null;
+  }
+
+  function stop() {
+    clearInterval(timer);
+    timer = null;
+    expiresAt = 0;
+    removePill();
+  }
+
+  function render(domain, showTimer) {
+    const left = expiresAt - Date.now();
+    if (left <= 0) {
+      stop();
+      send({ type: 'enforce', url: location.href });
+      return;
+    }
+    if (!showTimer || hidden) return;
+    if (!document.documentElement) return;
+    ensurePill(domain);
+    label.textContent = clock(left);
+    host._pill.classList.toggle('warn', left <= 60000);
+  }
+
+  async function refresh() {
+    const st = await send({ type: 'status', url: location.href });
+    if (!st) return;
+    if (st.blocked) {
+      stop();
+      send({ type: 'enforce', url: location.href });
+      return;
+    }
+    if (!st.expiresAt) {
+      stop();
+      return;
+    }
+    expiresAt = st.expiresAt;
+    clearInterval(timer);
+    const tickFn = () => render(st.domain, st.showTimer);
+    tickFn();
+    timer = setInterval(tickFn, 1000);
+  }
+
+  refresh();
+
+  // Back/forward cache restores pages without a new navigation.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) refresh();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refresh();
+  });
+  try {
+    ext.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && (changes.state || changes.config)) refresh();
+    });
+  } catch (e) {
+    /* storage not exposed to content scripts in this browser */
+  }
+})();

@@ -1,0 +1,210 @@
+'use strict';
+(function () {
+  const ext = globalThis.browser || globalThis.chrome;
+  const $ = (id) => document.getElementById(id);
+
+  // Kept in memory only for this page; needed to authorize each save.
+  let password = '';
+  let settings = null;
+  let dirty = false;
+
+  function send(msg) {
+    return ext.runtime.sendMessage(msg);
+  }
+
+  function show(section) {
+    ['setup', 'login', 'settings'].forEach((s) => $(s).classList.toggle('hidden', s !== section));
+  }
+
+  function errorText(res) {
+    if (!res) return 'Có lỗi xảy ra.';
+    switch (res.error) {
+      case 'wrong_password':
+        return 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
+      case 'locked_out':
+        return 'Nhập sai quá nhiều lần. Thử lại lúc ' + new Date(res.until).toLocaleTimeString() + '.';
+      case 'weak_password':
+        return 'Mật khẩu phải có ít nhất 4 ký tự.';
+      default:
+        return 'Có lỗi xảy ra (' + res.error + ').';
+    }
+  }
+
+  function markDirty() {
+    dirty = true;
+    $('saveMsg').textContent = 'Có thay đổi chưa lưu.';
+  }
+
+  function renderSites() {
+    const tbody = $('sites');
+    tbody.textContent = '';
+    $('emptySites').classList.toggle('hidden', settings.sites.length > 0);
+    settings.sites.forEach((site, i) => {
+      const tr = document.createElement('tr');
+
+      const tdDomain = document.createElement('td');
+      tdDomain.className = 'domain';
+      tdDomain.textContent = site.domain;
+
+      const tdLimit = document.createElement('td');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '0';
+      input.max = '1440';
+      input.value = site.dailyLimitMin || 0;
+      input.addEventListener('input', () => {
+        site.dailyLimitMin = BL.clampInt(input.value, 0, 1440, 0);
+        markDirty();
+      });
+      tdLimit.appendChild(input);
+
+      const tdUsed = document.createElement('td');
+      tdUsed.className = 'muted mono';
+      tdUsed.textContent = site.usedTodayMs ? BL.formatMinutes(Math.round(site.usedTodayMs / 60000)) : '—';
+
+      const tdDel = document.createElement('td');
+      const del = document.createElement('button');
+      del.className = 'danger small';
+      del.textContent = 'Xoá';
+      del.addEventListener('click', () => {
+        settings.sites.splice(i, 1);
+        markDirty();
+        renderSites();
+      });
+      tdDel.appendChild(del);
+
+      tr.append(tdDomain, tdLimit, tdUsed, tdDel);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderSettings() {
+    renderSites();
+    $('maxSession').value = settings.maxSessionMin;
+    $('presets').value = settings.presets.join(', ');
+    $('showTimer').checked = settings.showTimer;
+    $('maxAttempts').value = settings.maxAttempts;
+    $('lockoutMin').value = settings.lockoutMin;
+    dirty = false;
+    $('saveMsg').textContent = '';
+  }
+
+  function collect() {
+    return {
+      sites: settings.sites.map((s) => ({ domain: s.domain, dailyLimitMin: s.dailyLimitMin })),
+      maxSessionMin: $('maxSession').value,
+      presets: $('presets').value.split(/[,;\s]+/).filter(Boolean),
+      showTimer: $('showTimer').checked,
+      maxAttempts: $('maxAttempts').value,
+      lockoutMin: $('lockoutMin').value,
+    };
+  }
+
+  $('setupForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const a = $('setupPw').value;
+    if (a !== $('setupPw2').value) {
+      $('setupErr').textContent = 'Hai mật khẩu không khớp.';
+      return;
+    }
+    const res = await send({ type: 'setup', password: a });
+    if (!res || !res.ok) {
+      $('setupErr').textContent = errorText(res);
+      return;
+    }
+    const v = await send({ type: 'verify', password: a });
+    password = a;
+    settings = v.settings;
+    show('settings');
+    renderSettings();
+    $('newDomain').focus();
+  });
+
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pw = $('loginPw').value;
+    const res = await send({ type: 'verify', password: pw });
+    $('loginPw').value = '';
+    if (!res || !res.ok) {
+      $('loginErr').textContent = errorText(res);
+      return;
+    }
+    $('loginErr').textContent = '';
+    password = pw;
+    settings = res.settings;
+    show('settings');
+    renderSettings();
+  });
+
+  $('addForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    $('addErr').textContent = '';
+    const parts = $('newDomain').value.split(/[,\s]+/).filter(Boolean);
+    const bad = [];
+    for (const p of parts) {
+      const d = BL.normalizeDomain(p);
+      if (!d) bad.push(p);
+      else if (!settings.sites.some((s) => s.domain === d)) settings.sites.push({ domain: d, dailyLimitMin: 0, usedTodayMs: 0 });
+    }
+    if (bad.length) $('addErr').textContent = 'Tên miền không hợp lệ: ' + bad.join(', ');
+    $('newDomain').value = bad.join(', ');
+    markDirty();
+    renderSites();
+  });
+
+  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin'].forEach((id) =>
+    $(id).addEventListener('input', markDirty)
+  );
+
+  $('save').addEventListener('click', async () => {
+    $('save').disabled = true;
+    const res = await send({ type: 'saveSettings', password, settings: collect() });
+    $('save').disabled = false;
+    if (!res || !res.ok) {
+      $('saveMsg').textContent = errorText(res);
+      return;
+    }
+    settings = res.settings;
+    renderSettings();
+    $('saveMsg').textContent = 'Đã lưu ✓';
+  });
+
+  $('pwForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('pwErr').textContent = '';
+    $('pwOk').classList.add('hidden');
+    const a = $('newPw').value;
+    if (a !== $('newPw2').value) {
+      $('pwErr').textContent = 'Hai mật khẩu không khớp.';
+      return;
+    }
+    const res = await send({ type: 'changePassword', oldPassword: password, newPassword: a });
+    if (!res || !res.ok) {
+      $('pwErr').textContent = errorText(res);
+      return;
+    }
+    password = a;
+    $('newPw').value = $('newPw2').value = '';
+    $('pwOk').classList.remove('hidden');
+  });
+
+  $('logout').addEventListener('click', () => {
+    if (dirty && !confirm('Bạn có thay đổi chưa lưu. Vẫn khoá cài đặt?')) return;
+    password = '';
+    settings = null;
+    show('login');
+    $('loginPw').focus();
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (dirty) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  (async () => {
+    const st = await send({ type: 'popupState' });
+    show(st && st.configured ? 'login' : 'setup');
+  })();
+})();

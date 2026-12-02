@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trang bị chặn – Browser Limit</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    body { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+    main { width: 100%; max-width: 440px; }
+    .lock { font-size: 44px; text-align: center; margin-bottom: 4px; }
+    .domain { text-align: center; font-size: 18px; font-weight: 700; word-break: break-all; margin-bottom: 4px; }
+    .center { text-align: center; }
+    #unlockBtn { width: 100%; margin-top: 16px; padding: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="card">
+      <div class="lock">🔒</div>
+      <h1 class="center">Trang này đang bị chặn</h1>
+      <div class="domain" id="domain"></div>
+      <p class="center muted" id="quota"></p>
+
+      <div id="notConfigured" class="hidden">
+        <p class="center">Bạn chưa đặt mật khẩu cho Browser Limit.</p>
+        <button id="openOptions" style="width:100%">Mở cài đặt</button>
+      </div>
+
+      <div id="limitReached" class="hidden">
+        <p class="center">Bạn đã dùng hết thời gian cho phép hôm nay. Trang sẽ mở lại vào ngày mai.</p>
+      </div>
+
+      <div id="lockedOut" class="hidden">
+        <p class="center">Nhập sai mật khẩu quá nhiều lần. Thử lại sau <b class="mono" id="lockoutClock"></b>.</p>
+      </div>
+
+      <form id="form" class="hidden" autocomplete="off">
+        <label for="password">Mật khẩu</label>
+        <input type="password" id="password" required autofocus>
+
+        <label>Thời gian sử dụng</label>
+        <div class="chips" id="presets"></div>
+        <div class="row" style="margin-top:8px">
+          <input type="number" id="custom" class="grow" min="1" placeholder="Số phút khác">
+          <span class="muted" id="maxHint"></span>
+        </div>
+
+        <button type="submit" id="unlockBtn">Mở khoá</button>
+        <p class="error" id="error"></p>
+      </form>
+    </div>
+    <p class="center muted">Hết thời gian, trang sẽ tự khoá lại.</p>
+  </main>
+  <script src="lib.js"></script>
+  <script src="blocked.js"></script>
+</body>
+</html>

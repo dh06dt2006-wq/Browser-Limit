@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "Browser Limit",
+  "short_name": "Browser Limit",
+  "version": "1.0.0",
+  "description": "Chặn các trang web gây xao nhãng. Mở khoá bằng mật khẩu, có giới hạn thời gian, hết giờ tự khoá lại.",
+  "permissions": ["storage", "tabs", "webNavigation", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["lib.js", "background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Browser Limit",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser-limit@example.local",
+      "strict_min_version": "121.0"
+    },
+    "safari": {
+      "strict_min_version": "16.4"
+    }
+  }
+}
