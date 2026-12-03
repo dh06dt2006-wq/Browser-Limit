@@ -393,3 +393,43 @@ test('allowlist: popup reports the current tab', async () => {
   assert.equal(b.current.rule.via, 'allowlist');
   assert.equal(b.current.rule.restricted, true);
 });
+
+/* ------------------------------------------- allow permanently from lock screen */
+test('allowSite: adds a non-allowed site to the allowlist (domain or host scope)', async () => {
+  const env = createEnv();
+  await allowlist(env);
+  const bad = await env.send({ type: 'allowSite', domain: 'google.org', url: 'https://x.google.org/', password: 'nope' });
+  assert.equal(bad.error, 'wrong_password');
+
+  const host = await env.send({
+    type: 'allowSite', domain: 'example.com', url: 'https://accounts.example.com/login', scope: 'host', password: 'pass1234',
+  });
+  assert.equal(host.ok, true);
+  assert.equal(host.added, 'accounts.example.com');
+  assert.equal(host.url, 'https://accounts.example.com/login');
+  assert.equal((await env.send({ type: 'status', url: 'https://accounts.example.com/x' })).blocked, false);
+  assert.equal((await env.send({ type: 'status', url: 'https://www.example.com/' })).blocked, true, 'host scope only');
+
+  const dom = await env.send({ type: 'allowSite', domain: 'example.com', url: 'https://www.example.com/', scope: 'domain', password: 'pass1234' });
+  assert.equal(dom.added, 'example.com');
+  assert.equal((await env.send({ type: 'status', url: 'https://shop.example.com/' })).blocked, false);
+  const v = await env.send({ type: 'verify', password: 'pass1234' });
+  assert.deepEqual(v.settings.allowed, ['wikipedia.org', 'google.com', 'accounts.example.com', 'example.com']);
+});
+
+test('allowSite: removes a blocklisted site; scope cannot escape the blocked domain', async () => {
+  const env = createEnv();
+  await configured(env, [{ domain: 'facebook.com' }, { domain: 'youtube.com' }]);
+  const res = await env.send({ type: 'allowSite', domain: 'facebook.com', url: 'https://m.facebook.com/', password: 'pass1234' });
+  assert.equal(res.ok, true);
+  assert.equal(res.removed, 'facebook.com');
+  assert.equal((await env.send({ type: 'status', url: 'https://m.facebook.com/' })).blocked, false);
+  assert.equal((await env.send({ type: 'status', url: 'https://youtube.com/' })).blocked, true);
+
+  // A forged URL for another host must not whitelist that host.
+  const env2 = createEnv();
+  await allowlist(env2);
+  const forged = await env2.send({ type: 'allowSite', domain: 'example.com', url: 'https://evil.test/', scope: 'host', password: 'pass1234' });
+  assert.equal(forged.added, 'example.com');
+  assert.equal((await env2.send({ type: 'status', url: 'https://evil.test/' })).blocked, true);
+});

@@ -12,6 +12,9 @@
     .domain { text-align: center; font-size: 18px; font-weight: 700; word-break: break-all; margin-bottom: 4px; }
     .center { text-align: center; }
     #unlockBtn { width: 100%; margin-top: 16px; padding: 12px; }
+    .allow-box { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+    .allow-box summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+    .radio { display: flex; gap: 8px; align-items: center; font-weight: 400; margin: 6px 0; word-break: break-all; }
   </style>
 </head>
 <body>
@@ -50,6 +53,16 @@
 
         <button type="submit" id="unlockBtn">Mở khoá</button>
         <p class="error" id="error"></p>
+
+        <details id="allowBox" class="allow-box">
+          <summary id="allowSummary">Cho phép trang này vĩnh viễn</summary>
+          <p class="muted" id="allowHelp" style="margin:8px 0"></p>
+          <div id="scopeBox" class="hidden">
+            <label class="radio"><input type="radio" name="scope" value="host" checked> Chỉ <b id="scopeHost"></b></label>
+            <label class="radio"><input type="radio" name="scope" value="domain"> Toàn bộ <b id="scopeDomain"></b> (gồm mọi tên miền con)</label>
+          </div>
+          <button type="button" id="allowBtn" class="secondary" style="width:100%;margin-top:8px"></button>
+        </details>
       </form>
     </div>
     <p class="center muted">Hết thời gian, trang sẽ tự khoá lại.</p>

@@ -100,9 +100,63 @@
     if (info.lockedOutUntil) return startLockoutClock(info.lockedOutUntil);
     show('form');
     renderPresets();
+    renderAllowBox();
   }
 
   $('openOptions').addEventListener('click', () => ext.runtime.openOptionsPage());
+
+  function renderAllowBox() {
+    const byAllowlist = info.via === 'allowlist';
+    const hostDiffers = byAllowlist && fullHost && BL.normalizeDomain(fullHost) !== domain;
+    $('allowSummary').textContent = byAllowlist ? 'Thêm vào danh sách cho phép' : 'Bỏ chặn trang này vĩnh viễn';
+    $('allowHelp').textContent = byAllowlist
+      ? 'Nhập mật khẩu ở trên. Trang sẽ được vào tự do, không giới hạn thời gian.'
+      : 'Nhập mật khẩu ở trên. ' + domain + ' sẽ bị xoá khỏi danh sách chặn.';
+    $('scopeBox').classList.toggle('hidden', !hostDiffers);
+    if (hostDiffers) {
+      $('scopeHost').textContent = BL.normalizeDomain(fullHost);
+      $('scopeDomain').textContent = domain;
+    }
+    $('allowBtn').textContent = byAllowlist ? 'Thêm vào danh sách cho phép' : 'Xoá khỏi danh sách chặn';
+  }
+
+  function showError(res) {
+    const err = res ? res.error : 'internal';
+    if (err === 'wrong_password') {
+      $('error').textContent = 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
+    } else if (err === 'locked_out') {
+      startLockoutClock(res.until);
+    } else if (err === 'daily_limit') {
+      show('limitReached');
+    } else {
+      $('error').textContent = 'Có lỗi xảy ra (' + err + ').';
+    }
+  }
+
+  $('allowBtn').addEventListener('click', async () => {
+    $('error').textContent = '';
+    if (!$('password').value) {
+      $('error').textContent = 'Nhập mật khẩu trước.';
+      $('password').focus();
+      return;
+    }
+    const scopeInput = document.querySelector('input[name="scope"]:checked');
+    $('allowBtn').disabled = true;
+    const res = await ext.runtime.sendMessage({
+      type: 'allowSite',
+      domain,
+      url: targetUrl,
+      scope: $('scopeBox').classList.contains('hidden') ? 'domain' : scopeInput.value,
+      password: $('password').value,
+    });
+    $('allowBtn').disabled = false;
+    $('password').value = '';
+    if (res && res.ok) {
+      location.replace(res.url);
+      return;
+    }
+    showError(res);
+  });
 
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -123,16 +177,7 @@
       location.replace(res.url);
       return;
     }
-    const err = res ? res.error : 'internal';
-    if (err === 'wrong_password') {
-      $('error').textContent = 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
-    } else if (err === 'locked_out') {
-      startLockoutClock(res.until);
-    } else if (err === 'daily_limit') {
-      show('limitReached');
-    } else {
-      $('error').textContent = 'Có lỗi xảy ra (' + err + ').';
-    }
+    showError(res);
   });
 
   // Another tab unlocked this site, or settings changed.

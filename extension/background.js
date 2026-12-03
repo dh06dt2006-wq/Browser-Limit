@@ -431,6 +431,45 @@ const handlers = {
     });
   },
 
+  /**
+   * Blocked page: permanently allow a site (password required).
+   * Allowlist block -> add host or base domain to `allowed`;
+   * blocklist block -> remove the blocklist entry.
+   */
+  async allowSite(msg) {
+    const result = await exclusive(async () => {
+      const { config, state } = await load();
+      const now = Date.now();
+      const domain = BL.normalizeDomain(msg.domain);
+      const rawHost = BL.hostFromUrl(msg.url || '');
+      // Only trust the URL's host if it belongs to the blocked domain.
+      const host = rawHost && BL.matchDomain(rawHost, [domain]) ? rawHost : '';
+      const rule = ruleFor(config, host || domain, now);
+      if (!rule) return { ok: true, url: BL.safeReturnUrl(msg.url, domain) };
+
+      const check = await checkPassword(config, state, msg.password, now);
+      await saveState(state);
+      if (!check.ok) return check;
+
+      let added = '';
+      let removed = '';
+      if (rule.via === 'allowlist') {
+        added = msg.scope === 'host' && host ? BL.normalizeDomain(host) : rule.domain;
+        if (!added) return { ok: false, error: 'invalid_domain' };
+        if (!config.allowed.includes(added)) config.allowed = config.allowed.concat(added);
+      } else {
+        removed = rule.domain;
+        config.sites = config.sites.filter((s) => s.domain !== removed);
+      }
+      finishUnlock(state, rule.domain, now);
+      await saveConfig(config);
+      await saveState(state);
+      return { ok: true, added, removed, url: BL.safeReturnUrl(msg.url, domain) };
+    });
+    if (result.ok) await enforceAll();
+    return result;
+  },
+
   async lock(msg) {
     await exclusive(async () => {
       const { state } = await load();

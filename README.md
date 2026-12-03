@@ -7,6 +7,7 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - **Hết thời gian tự khoá lại**: tab đang mở sẽ bị chuyển về màn hình khoá. Góc dưới trang có đồng hồ đếm ngược (chuyển đỏ khi còn < 1 phút).
 - **Lịch chặn theo giờ**: mỗi trang chọn *Luôn luôn* hoặc *Theo lịch*. Tạo các khung giờ (chọn ngày trong tuần + giờ bắt đầu/kết thúc, hỗ trợ qua đêm như 22:00 → 06:00). Trong khung giờ trang bị chặn (cần mật khẩu để mở); ngoài khung giờ dùng tự do. Đến giờ bắt đầu, tab đang mở bị khoá ngay; hết khung giờ, màn hình khoá tự mở lại trang.
 - **Chế độ “Chỉ cho phép”** (allowlist): chặn **mọi** trang web trừ danh sách được phép (vd chỉ cho `google.com`, `wikipedia.org`, `classroom.google.com`). Áp dụng luôn luôn hoặc chỉ trong khung giờ của Lịch chặn (ngoài giờ thì danh sách chặn thường hoạt động như cũ). Trang không được phép vẫn mở được bằng mật khẩu + thời gian, tính theo tên miền chính (mở `youtube.com` là mở luôn `m.youtube.com`).
+- **Cho phép vĩnh viễn ngay từ màn hình khoá** (cần mật khẩu): trang bị chặn vì chế độ “Chỉ cho phép” → *Thêm vào danh sách cho phép* (chọn chỉ host đó, vd `accounts.google.com`, hoặc cả tên miền chính `google.com`); trang nằm trong danh sách chặn → *Xoá khỏi danh sách chặn*.
 - Giới hạn tổng thời gian **mỗi ngày** cho từng trang (tuỳ chọn). Hết quota thì không mở được tới hôm sau, kể cả có mật khẩu.
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
