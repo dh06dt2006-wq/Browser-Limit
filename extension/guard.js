@@ -36,18 +36,23 @@
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('error').textContent = '';
-    const res = await ext.runtime.sendMessage({ type: 'adminUnlock', password: $('password').value });
-    $('password').value = '';
+    const res = await ext.runtime.sendMessage({ type: 'adminUnlock', password: $('password').value, code: $('code').value.trim() });
+    $('code').value = '';
     if (res && res.ok) return go();
-    if (res && res.error === 'wrong_password') $('error').textContent = 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
-    else if (res && res.error === 'locked_out') lockedOut(res.until);
-    else $('error').textContent = 'Có lỗi xảy ra (' + (res ? res.error : 'internal') + ').';
+    if (!(res && res.error === 'code_required')) $('password').value = '';
+    if (res && res.error === 'locked_out') return lockedOut(res.until);
+    $('error').textContent = BL.authError(res);
+    if (res && res.error === 'code_required') {
+      $('codeBox').classList.remove('hidden');
+      $('code').focus();
+    }
   });
 
   (async () => {
     const info = await ext.runtime.sendMessage({ type: 'guardInfo' });
     if (!info) return;
     $('mins').textContent = info.adminMinutes;
+    $('codeBox').classList.toggle('hidden', !info.totp);
     if (!info.guarded) return go();
     if (info.lockedOutUntil) lockedOut(info.lockedOutUntil);
   })();

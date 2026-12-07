@@ -26,6 +26,17 @@
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
     .check { display: flex; gap: 8px; align-items: center; font-weight: 600; margin-top: 16px; }
     .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; flex-wrap: wrap; }
+    .grid input[type="time"] { width: 100%; padding: 10px 12px; }
+    .center { text-align: center; }
+    .steps { margin: 8px 0; padding-left: 22px; }
+    .steps li { margin: 4px 0; }
+    details { margin-top: 12px; }
+    summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+    .qr-wrap { display: flex; justify-content: center; margin: 8px 0 12px; }
+    .qr-wrap canvas { background: #fff; padding: 12px; border-radius: 12px; border: 1px solid var(--border); image-rendering: pixelated; }
+    .secret { font-size: 15px; letter-spacing: .06em; word-break: break-all; user-select: all; }
+    .codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 16px; }
+    .codes span { text-align: center; padding: 8px; border: 1px dashed var(--border); border-radius: 10px; background: var(--bg); }
     .sticky { position: sticky; bottom: 0; background: var(--bg); padding: 12px 0; border-top: 1px solid var(--border); }
   </style>
 </head>
@@ -60,6 +71,10 @@
       <h2>Nhập mật khẩu để chỉnh cài đặt</h2>
       <form id="loginForm" autocomplete="off">
         <input type="password" id="loginPw" required autofocus>
+        <div id="loginCodeBox" class="hidden">
+          <label for="loginCode">Mã xác thực 2 lớp</label>
+          <input type="text" id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="6 số trong Google Authenticator">
+        </div>
         <div class="actions"><button type="submit">Đăng nhập</button></div>
         <p class="error" id="loginErr"></p>
       </form>
@@ -166,7 +181,92 @@
           </div>
         </div>
         <div class="actions" style="justify-content:flex-start"><button type="button" class="secondary" id="openHistory">Xem lịch sử sử dụng</button></div>
-        <p class="muted">Lịch sử chỉ lưu trên máy này (trong trình duyệt), không gửi đi đâu. Xem lịch sử cần mật khẩu.</p>
+        <p class="muted">Lịch sử chỉ lưu trên máy này (trong trình duyệt). Chỉ bản tóm tắt được gửi đi nếu bạn bật báo cáo Telegram bên dưới. Xem lịch sử cần mật khẩu.</p>
+      </section>
+
+      <section class="card">
+        <h2>Báo cáo qua Telegram</h2>
+        <p class="muted" style="margin-top:-2px">Gửi tóm tắt mỗi ngày (thời gian dùng, trang dùng nhiều nhất, số lần bị chặn / mở khoá / nhập sai) và cảnh báo ngay khi có người mở khoá hay đổi cài đặt — tiện để phụ huynh hoặc người giám sát theo dõi.</p>
+        <label class="check"><input type="checkbox" id="telegramEnabled"> Bật gửi báo cáo Telegram</label>
+        <div class="grid">
+          <div>
+            <label for="telegramToken">Bot token</label>
+            <input type="password" id="telegramToken" autocomplete="off" spellcheck="false" placeholder="123456789:AA...">
+          </div>
+          <div>
+            <label for="telegramChatId">Chat ID</label>
+            <input type="text" id="telegramChatId" autocomplete="off" spellcheck="false" placeholder="vd. 987654321">
+          </div>
+          <div>
+            <label for="reportTime">Giờ gửi báo cáo hằng ngày</label>
+            <input type="time" id="reportTime">
+          </div>
+          <div>
+            <label for="deviceName">Tên thiết bị (hiện trong tin nhắn)</label>
+            <input type="text" id="deviceName" maxlength="60" placeholder="vd. Laptop của Minh">
+          </div>
+        </div>
+        <label class="check" style="margin-top:12px"><input type="checkbox" id="telegramAlerts"> Cảnh báo tức thì: mở khoá, nhập sai quá nhiều lần, thêm trang được phép, đổi cài đặt / mật khẩu, tắt 2 lớp…</label>
+        <label class="check"><input type="checkbox" id="telegramUninstall"> Báo khi extension bị gỡ khỏi trình duyệt</label>
+        <div class="actions" style="justify-content:flex-start;align-items:center">
+          <button type="button" class="secondary" id="telegramTest">Gửi thử</button>
+          <span class="muted" id="telegramMsg"></span>
+        </div>
+        <p class="muted" id="telegramStatus"></p>
+        <details>
+          <summary>Cách lấy bot token và chat ID</summary>
+          <ol class="steps">
+            <li>Trong Telegram, mở <b>@BotFather</b> → gửi <code>/newbot</code> → đặt tên → nhận <b>token</b> dạng <code>123456789:AA…</code>.</li>
+            <li>Người nhận báo cáo mở bot vừa tạo và bấm <b>Start</b> (bot chỉ nhắn được cho người đã Start).</li>
+            <li>Lấy <b>chat ID</b>: người nhận nhắn cho <b>@userinfobot</b>, bot sẽ trả lời số ID. Gửi vào nhóm thì thêm bot vào nhóm, ID nhóm là số âm (vd. <code>-100…</code>).</li>
+            <li>Dán token + chat ID vào đây → <b>Gửi thử</b> → bật ô ở trên → <b>Lưu thay đổi</b>.</li>
+          </ol>
+          <p class="muted">Báo cáo được gửi từ trình duyệt lúc nó đang mở; nếu máy tắt đúng giờ gửi, báo cáo sẽ được gửi bù ngay khi mở lại trình duyệt. Token không bao giờ hiện lại trên trang này. Tắt Telegram hay đổi người nhận sẽ báo trước cho người nhận cũ.</p>
+        </details>
+      </section>
+
+      <section class="card">
+        <h2>Xác thực 2 lớp (Google Authenticator)</h2>
+        <p class="muted" style="margin-top:-2px">Ngoài mật khẩu, phải nhập thêm mã 6 số đổi mỗi 30 giây trên điện thoại để mở khoá trang, vào Cài đặt, Lịch sử và trang quản lý extension. Dùng được Google Authenticator, Microsoft Authenticator, Authy, 1Password…</p>
+        <div id="totpOff">
+          <p><b>Trạng thái:</b> đang tắt.</p>
+          <div class="actions" style="justify-content:flex-start"><button type="button" id="totpStart">Bật xác thực 2 lớp</button></div>
+        </div>
+        <div id="totpSetup" class="hidden">
+          <ol class="steps">
+            <li>Mở Google Authenticator → <b>+</b> → <b>Quét mã QR</b>.</li>
+          </ol>
+          <div class="qr-wrap"><canvas id="totpQr" width="232" height="232" aria-label="Mã QR để thêm vào Google Authenticator"></canvas></div>
+          <p class="muted center">Không quét được? Chọn “Nhập khoá thiết lập” và gõ khoá:<br><code id="totpSecret" class="secret"></code></p>
+          <ol class="steps" start="2">
+            <li>Nhập mã 6 số đang hiện trong ứng dụng để xác nhận:</li>
+          </ol>
+          <form id="totpConfirmForm" class="row" autocomplete="off">
+            <input type="text" id="totpConfirmCode" class="grow" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" required>
+            <button type="submit">Xác nhận và bật</button>
+            <button type="button" class="secondary" id="totpCancel">Huỷ</button>
+          </form>
+          <p class="error" id="totpSetupErr"></p>
+        </div>
+        <div id="totpCodes" class="hidden">
+          <p class="success" style="margin-top:0"><b>Đã bật xác thực 2 lớp.</b></p>
+          <p>Lưu lại <b>mã dự phòng</b> dưới đây (in ra hoặc cất ở nơi an toàn). Mỗi mã dùng được <b>một lần</b> thay cho mã 6 số khi mất điện thoại. Các mã này sẽ không hiện lại.</p>
+          <div class="codes" id="totpCodeList"></div>
+          <div class="actions" style="justify-content:flex-start">
+            <button type="button" class="secondary" id="totpCopy">Sao chép</button>
+            <button type="button" class="secondary" id="totpDownload">Tải file .txt</button>
+            <button type="button" id="totpCodesDone">Tôi đã lưu</button>
+          </div>
+        </div>
+        <div id="totpOn" class="hidden">
+          <p><b>Trạng thái:</b> <span class="success" style="margin:0">đang bật</span> · còn <b id="totpLeft"></b> mã dự phòng.</p>
+          <form id="totpManageForm" class="row" autocomplete="off">
+            <input type="text" id="totpManageCode" class="grow" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="Mã 6 số / mã dự phòng">
+            <button type="button" class="secondary" id="totpRenew">Tạo mã dự phòng mới</button>
+            <button type="button" class="danger" id="totpDisable">Tắt xác thực 2 lớp</button>
+          </form>
+          <p class="error" id="totpManageErr"></p>
+        </div>
       </section>
 
       <section class="card">
@@ -192,6 +292,7 @@
     </div>
   </main>
   <script src="lib.js"></script>
+  <script src="vendor/qrcode.js"></script>
   <script src="options.js"></script>
   <script src="incognito-banner.js"></script>
 </body>

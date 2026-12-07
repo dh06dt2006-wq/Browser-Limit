@@ -3,8 +3,8 @@
   const ext = globalThis.browser || globalThis.chrome;
   const $ = (id) => document.getElementById(id);
 
-  // Kept in memory only for this page; needed to authorize each save.
-  let password = '';
+  // Login session token (expires after 30 min idle); the password itself is not kept.
+  let token = '';
   let settings = null;
   let dirty = false;
 
@@ -19,15 +19,31 @@
   function errorText(res) {
     if (!res) return 'Có lỗi xảy ra.';
     switch (res.error) {
-      case 'wrong_password':
-        return 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
       case 'locked_out':
         return 'Nhập sai quá nhiều lần. Thử lại lúc ' + new Date(res.until).toLocaleTimeString() + '.';
       case 'weak_password':
         return 'Mật khẩu phải có ít nhất 4 ký tự.';
+      case 'telegram_token':
+        return 'Bot token Telegram không hợp lệ (dạng 123456789:AA…).';
+      case 'telegram_chat':
+        return 'Chat ID Telegram không hợp lệ (số, vd. 987654321, hoặc @tenkenh).';
+      case 'telegram_send':
+        return 'Telegram từ chối: ' + (res.detail || 'lỗi không rõ');
       default:
-        return 'Có lỗi xảy ra (' + res.error + ').';
+        return BL.authError(res);
     }
+  }
+
+  /** The session ran out (15 min idle): back to the login form. */
+  function handleExpired(res) {
+    if (!res || res.error !== 'session_expired') return false;
+    token = '';
+    if (settings && settings.totpEnabled) $('loginCodeBox').classList.remove('hidden');
+    settings = null;
+    show('login');
+    $('loginErr').textContent = BL.authError(res);
+    $('loginPw').focus();
+    return true;
   }
 
   function markDirty() {
@@ -227,6 +243,16 @@
     $('historyUrls').checked = settings.historyUrls !== false;
     $('historyDays').value = settings.historyDays || 30;
     $('adminMinutes').value = settings.adminMinutes;
+    $('telegramEnabled').checked = !!settings.telegramEnabled;
+    $('telegramToken').value = '';
+    $('telegramToken').placeholder = settings.telegramTokenHint ? 'Đã lưu …' + settings.telegramTokenHint.slice(-4) + ' (trống = giữ nguyên)' : '123456789:AA...';
+    $('telegramChatId').value = settings.telegramChatId || '';
+    $('reportTime').value = settings.reportTime || '21:00';
+    $('deviceName').value = settings.deviceName || '';
+    $('telegramAlerts').checked = settings.telegramAlerts !== false;
+    $('telegramUninstall').checked = settings.telegramUninstall !== false;
+    renderTotp();
+    refreshTelegramStatus();
     dirty = false;
     $('saveMsg').textContent = '';
   }
@@ -249,6 +275,13 @@
       historyUrls: $('historyUrls').checked,
       historyDays: $('historyDays').value,
       adminMinutes: $('adminMinutes').value,
+      telegramEnabled: $('telegramEnabled').checked,
+      telegramToken: $('telegramToken').value.trim(),
+      telegramChatId: $('telegramChatId').value.trim(),
+      reportTime: $('reportTime').value,
+      deviceName: $('deviceName').value,
+      telegramAlerts: $('telegramAlerts').checked,
+      telegramUninstall: $('telegramUninstall').checked,
     };
   }
 
@@ -265,7 +298,7 @@
       return;
     }
     const v = await send({ type: 'verify', password: a });
-    password = a;
+    token = v.token;
     settings = v.settings;
     show('settings');
     renderSettings();
@@ -274,15 +307,20 @@
 
   $('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pw = $('loginPw').value;
-    const res = await send({ type: 'verify', password: pw });
-    $('loginPw').value = '';
+    const res = await send({ type: 'verify', password: $('loginPw').value, code: $('loginCode').value.trim() });
+    $('loginCode').value = '';
     if (!res || !res.ok) {
+      if (!(res && res.error === 'code_required')) $('loginPw').value = '';
       $('loginErr').textContent = errorText(res);
+      if (res && res.error === 'code_required') {
+        $('loginCodeBox').classList.remove('hidden');
+        $('loginCode').focus();
+      }
       return;
     }
+    $('loginPw').value = '';
     $('loginErr').textContent = '';
-    password = pw;
+    token = res.token;
     settings = res.settings;
     show('settings');
     renderSettings();
@@ -304,14 +342,19 @@
     renderSites();
   });
 
-  ['maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin', 'guardManagement', 'adminMinutes', 'allowlistEnabled', 'allowlistMode'].forEach((id) =>
+  [
+    'maxSession', 'presets', 'showTimer', 'maxAttempts', 'lockoutMin', 'guardManagement', 'adminMinutes', 'allowlistEnabled', 'allowlistMode',
+    'historyEnabled', 'historyIncognito', 'historyUrls', 'historyDays',
+    'telegramEnabled', 'telegramToken', 'telegramChatId', 'reportTime', 'deviceName', 'telegramAlerts', 'telegramUninstall',
+  ].forEach((id) =>
     $(id).addEventListener('input', markDirty)
   );
 
   $('save').addEventListener('click', async () => {
     $('save').disabled = true;
-    const res = await send({ type: 'saveSettings', password, settings: collect() });
+    const res = await send({ type: 'saveSettings', token, settings: collect() });
     $('save').disabled = false;
+    if (handleExpired(res)) return;
     if (!res || !res.ok) {
       $('saveMsg').textContent = errorText(res);
       return;
@@ -330,21 +373,175 @@
       $('pwErr').textContent = 'Hai mật khẩu không khớp.';
       return;
     }
-    const res = await send({ type: 'changePassword', oldPassword: password, newPassword: a });
+    const res = await send({ type: 'changePassword', token, newPassword: a });
+    if (handleExpired(res)) return;
     if (!res || !res.ok) {
       $('pwErr').textContent = errorText(res);
       return;
     }
-    password = a;
     $('newPw').value = $('newPw2').value = '';
     $('pwOk').classList.remove('hidden');
   });
+
+  /* ---------------------------------------------------------- Telegram */
+
+  async function refreshTelegramStatus() {
+    const st = await send({ type: 'telegramStatus' });
+    let text = '';
+    if (st && st.ready) {
+      text = st.lastSentAt ? 'Báo cáo gần nhất: ' + new Date(st.lastSentAt).toLocaleString() + '.' : 'Chưa gửi báo cáo nào.';
+      if (st.lastError) text += ' Lần gửi gần nhất bị lỗi: ' + st.lastError + ' (sẽ thử lại sau 10 phút).';
+    }
+    $('telegramStatus').textContent = text;
+  }
+
+  $('telegramTest').addEventListener('click', async () => {
+    $('telegramMsg').textContent = 'Đang gửi…';
+    $('telegramTest').disabled = true;
+    const res = await send({
+      type: 'telegramTest',
+      token,
+      telegramToken: $('telegramToken').value.trim(),
+      telegramChatId: $('telegramChatId').value.trim(),
+      deviceName: $('deviceName').value,
+    });
+    $('telegramTest').disabled = false;
+    if (handleExpired(res)) return;
+    $('telegramMsg').textContent = res && res.ok ? 'Đã gửi ✓ Kiểm tra Telegram.' : errorText(res);
+  });
+
+  /* ---------------------------------------------------------- 2FA */
+
+  function totpView(id) {
+    ['totpOff', 'totpSetup', 'totpCodes', 'totpOn'].forEach((x) => $(x).classList.toggle('hidden', x !== id));
+  }
+
+  function renderTotp() {
+    if ($('totpSetup').classList.contains('hidden') && $('totpCodes').classList.contains('hidden')) {
+      totpView(settings.totpEnabled ? 'totpOn' : 'totpOff');
+    }
+    $('totpLeft').textContent = settings.backupCodesLeft || 0;
+  }
+
+  function drawQr(text) {
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const n = qr.getModuleCount();
+    const canvas = $('totpQr');
+    const scale = Math.max(2, Math.floor(208 / n));
+    canvas.width = canvas.height = n * scale;
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#000';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect(c * scale, r * scale, scale, scale);
+  }
+
+  let backupCodes = [];
+  function showCodes(codes) {
+    backupCodes = codes;
+    const box = $('totpCodeList');
+    box.textContent = '';
+    for (const c of codes) {
+      const span = document.createElement('span');
+      span.textContent = c;
+      box.appendChild(span);
+    }
+    totpView('totpCodes');
+  }
+
+  $('totpStart').addEventListener('click', async () => {
+    const res = await send({ type: 'totpBegin', token });
+    if (handleExpired(res)) return;
+    if (!res || !res.ok) return alert(errorText(res));
+    drawQr(res.uri);
+    $('totpSecret').textContent = res.secret.replace(/(.{4})/g, '$1 ').trim();
+    $('totpSetupErr').textContent = '';
+    $('totpConfirmCode').value = '';
+    totpView('totpSetup');
+    $('totpConfirmCode').focus();
+  });
+
+  $('totpCancel').addEventListener('click', () => totpView('totpOff'));
+
+  $('totpConfirmForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await send({ type: 'totpConfirm', token, code: $('totpConfirmCode').value.trim() });
+    if (handleExpired(res)) return;
+    if (!res || !res.ok) {
+      $('totpSetupErr').textContent =
+        res && res.error === 'wrong_code' ? 'Mã chưa đúng. Kiểm tra giờ trên điện thoại đã tự động chưa, rồi nhập mã mới nhất.' : errorText(res);
+      return;
+    }
+    settings.totpEnabled = true;
+    settings.backupCodesLeft = res.backupCodes.length;
+    showCodes(res.backupCodes);
+  });
+
+  $('totpCopy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(backupCodes.join('\n'));
+      $('totpCopy').textContent = 'Đã sao chép ✓';
+    } catch (e) {
+      $('totpCopy').textContent = 'Không sao chép được';
+    }
+  });
+
+  $('totpDownload').addEventListener('click', () => {
+    const text = 'Browser Limit - mã dự phòng xác thực 2 lớp\nMỗi mã dùng được một lần.\n\n' + backupCodes.join('\n') + '\n';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+    a.download = 'browser-limit-ma-du-phong.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+
+  $('totpCodesDone').addEventListener('click', () => {
+    backupCodes = [];
+    $('totpCodeList').textContent = '';
+    $('totpCopy').textContent = 'Sao chép';
+    totpView(settings.totpEnabled ? 'totpOn' : 'totpOff');
+    renderTotp();
+  });
+
+  async function totpManage(type) {
+    $('totpManageErr').textContent = '';
+    const code = $('totpManageCode').value.trim();
+    if (!code) {
+      $('totpManageErr').textContent = 'Nhập mã 6 số hiện tại trước.';
+      $('totpManageCode').focus();
+      return;
+    }
+    if (type === 'totpDisable' && !confirm('Tắt xác thực 2 lớp? Khi đó chỉ cần mật khẩu.')) return;
+    const res = await send({ type, token, code });
+    $('totpManageCode').value = '';
+    if (handleExpired(res)) return;
+    if (!res || !res.ok) {
+      $('totpManageErr').textContent = errorText(res);
+      return;
+    }
+    if (type === 'totpDisable') {
+      settings.totpEnabled = false;
+      settings.backupCodesLeft = 0;
+      totpView('totpOff');
+    } else {
+      settings.backupCodesLeft = res.backupCodes.length;
+      showCodes(res.backupCodes);
+    }
+  }
+  $('totpDisable').addEventListener('click', () => totpManage('totpDisable'));
+  $('totpRenew').addEventListener('click', () => totpManage('totpNewBackupCodes'));
+  $('totpManageForm').addEventListener('submit', (e) => e.preventDefault());
 
   $('openHistory').addEventListener('click', () => ext.tabs.create({ url: ext.runtime.getURL('history.html') }));
 
   $('logout').addEventListener('click', () => {
     if (dirty && !confirm('Bạn có thay đổi chưa lưu. Vẫn khoá cài đặt?')) return;
-    password = '';
+    send({ type: 'logout', token });
+    $('loginCodeBox').classList.toggle('hidden', !(settings && settings.totpEnabled));
+    token = '';
+    dirty = false;
     settings = null;
     show('login');
     $('loginPw').focus();
@@ -360,5 +557,6 @@
   (async () => {
     const st = await send({ type: 'popupState' });
     show(st && st.configured ? 'login' : 'setup');
+    $('loginCodeBox').classList.toggle('hidden', !(st && st.totp));
   })();
 })();

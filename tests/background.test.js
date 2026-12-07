@@ -13,6 +13,7 @@ function createEnv() {
   const on = (name) => ({ addListener: (fn) => (listeners[name] = fn) });
   const tabs = new Map();
   const alarms = new Map();
+  const net = { sent: [], fail: false, uninstallUrl: null };
   const chrome = {
     runtime: {
       id: 'self',
@@ -21,6 +22,9 @@ function createEnv() {
       onStartup: on('startup'),
       onInstalled: on('installed'),
       openOptionsPage: () => {},
+      setUninstallURL: (u) => {
+        net.uninstallUrl = u;
+      },
     },
     storage: {
       onChanged: on('storageChanged'),
@@ -62,7 +66,14 @@ function createEnv() {
     btoa,
     atob,
     setTimeout,
+    clearTimeout,
+    AbortController,
     Date,
+    fetch: async (url, init) => {
+      net.sent.push({ url, body: JSON.parse(init.body) });
+      if (net.fail) return { ok: false, status: 401, json: async () => ({ ok: false, description: 'Unauthorized' }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
   });
   ctx.self = ctx;
   ctx.globalThis = ctx;
@@ -71,7 +82,7 @@ function createEnv() {
 
   const send = (msg, sender = { id: 'self' }) =>
     new Promise((resolve) => listeners.message(msg, sender, (r) => resolve(JSON.parse(JSON.stringify(r)))));
-  return { send, tabs, listeners, store: () => store, ctx };
+  return { send, tabs, listeners, store: () => store, ctx, net };
 }
 
 async function configured(env, sites = [{ domain: 'facebook.com', dailyLimitMin: 0 }]) {
@@ -584,4 +595,198 @@ test('history: visit titles can be updated after the page view', async () => {
   await env.send({ type: 'visitTitle', visitId: 'q', title: '  Real   title ' }, tabSender(1));
   const r = await env.send({ type: 'getVisits', password: 'pass1234', domain: 'spa.com' });
   assert.equal(r.visits[0].title, 'Real title');
+});
+
+/* ---------------------------------------------------------- 2FA (TOTP) */
+
+const BLN = require('../extension/lib.js');
+const codeFor = (secret, offset = 0) => BLN.hotp(secret, BLN.totpStep(Date.now()) + offset, 6);
+
+async function withTotp(env) {
+  await configured(env);
+  const v = await env.send({ type: 'verify', password: 'pass1234' });
+  assert.equal(v.ok, true);
+  assert.ok(v.token);
+  const begin = await env.send({ type: 'totpBegin', token: v.token });
+  assert.equal(begin.ok, true);
+  assert.match(begin.uri, /^otpauth:\/\/totp\//);
+  assert.equal((await env.send({ type: 'totpConfirm', token: v.token, code: '000000' })).error, 'wrong_code');
+  const conf = await env.send({ type: 'totpConfirm', token: v.token, code: await codeFor(begin.secret) });
+  assert.equal(conf.ok, true);
+  assert.equal(conf.backupCodes.length, 8);
+  return { token: v.token, secret: begin.secret, backup: conf.backupCodes };
+}
+
+test('2fa: password alone is not enough once enabled', async () => {
+  const env = createEnv();
+  const { secret } = await withTotp(env);
+  assert.equal(env.store().config.totpEnabled, true);
+  const info = await env.send({ type: 'blockedInfo', domain: 'facebook.com' });
+  assert.equal(info.totp, true);
+
+  const r1 = await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', minutes: 5 });
+  assert.equal(r1.error, 'code_required');
+  const r2 = await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', code: '123456', minutes: 5 });
+  assert.equal(r2.error, 'wrong_code');
+  assert.equal(r2.attemptsLeft, 4);
+  const r3 = await env.send({ type: 'unlock', domain: 'facebook.com', password: 'nope', code: await codeFor(secret), minutes: 5 });
+  assert.equal(r3.error, 'wrong_password');
+  // Next step's code (clock drift) is accepted.
+  const ok = await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', code: await codeFor(secret, 1), minutes: 5 });
+  assert.equal(ok.ok, true);
+});
+
+test('2fa: a code cannot be replayed', async () => {
+  const env = createEnv();
+  const { secret } = await withTotp(env);
+  const code = await codeFor(secret, 1);
+  assert.equal((await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', code, minutes: 5 })).ok, true);
+  const again = await env.send({ type: 'verify', password: 'pass1234', code });
+  assert.equal(again.error, 'wrong_code');
+});
+
+test('2fa: backup codes work once each', async () => {
+  const env = createEnv();
+  const { backup } = await withTotp(env);
+  const ok = await env.send({ type: 'verify', password: 'pass1234', code: backup[0].toUpperCase() });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.settings.backupCodesLeft, 7);
+  const again = await env.send({ type: 'verify', password: 'pass1234', code: backup[0] });
+  assert.equal(again.error, 'wrong_code');
+});
+
+test('2fa: sessions expire, and disabling needs a fresh code', async () => {
+  const env = createEnv();
+  const { token, secret } = await withTotp(env);
+  const s = await env.send({ type: 'saveSettings', token, settings: { sites: [] } });
+  assert.equal(s.ok, true);
+  assert.equal((await env.send({ type: 'totpDisable', token, code: '' })).error, 'code_required');
+  assert.equal((await env.send({ type: 'totpDisable', token: 'forged', code: await codeFor(secret) })).error, 'session_expired');
+  assert.equal((await env.send({ type: 'totpDisable', token, code: await codeFor(secret, 1) })).ok, true);
+  assert.equal(env.store().config.totpEnabled, false);
+  assert.equal(env.store().config.totpSecret, null);
+
+  for (const k of Object.keys(env.store().state.sessions)) env.store().state.sessions[k] = Date.now() - 1;
+  assert.equal((await env.send({ type: 'getHistory', token })).error, 'session_expired');
+  await env.send({ type: 'logout', token });
+});
+
+test('2fa: secret is never exposed to pages', async () => {
+  const env = createEnv();
+  const { token, secret } = await withTotp(env);
+  const v = await env.send({ type: 'verify', token });
+  assert.ok(!JSON.stringify(v).includes(secret));
+  assert.equal(v.settings.totpEnabled, true);
+});
+
+/* ---------------------------------------------------------- Telegram */
+
+const TOKEN = '123456789:AAHfakeTokenFakeTokenFakeTokenFake1';
+
+async function withTelegram(env, extra = {}) {
+  if (!env.store().config) await configured(env);
+  const settings = Object.assign(
+    { sites: [{ domain: 'facebook.com' }], telegramEnabled: true, telegramToken: TOKEN, telegramChatId: '987654321', reportTime: '21:00', deviceName: 'Laptop' },
+    extra
+  );
+  const r = await env.send({ type: 'saveSettings', password: 'pass1234', settings });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  await settle();
+  return r;
+}
+
+test('telegram: invalid token / chat are rejected, token never sent back', async () => {
+  const env = createEnv();
+  await configured(env);
+  const bad = await env.send({ type: 'saveSettings', password: 'pass1234', settings: { telegramEnabled: true, telegramToken: 'abc', telegramChatId: '1234' } });
+  assert.equal(bad.error, 'telegram_token');
+  const badChat = await env.send({ type: 'saveSettings', password: 'pass1234', settings: { telegramEnabled: true, telegramToken: TOKEN, telegramChatId: 'x' } });
+  assert.equal(badChat.error, 'telegram_chat');
+  const r = await withTelegram(env);
+  assert.ok(!JSON.stringify(r).includes(TOKEN));
+  assert.equal(r.settings.telegramTokenHint, '123456789:…ake1');
+  // Saving with an empty token field keeps the stored token.
+  const again = await env.send({ type: 'saveSettings', password: 'pass1234', settings: { telegramEnabled: true, telegramToken: '', telegramChatId: '987654321' } });
+  assert.equal(again.ok, true);
+  assert.equal(env.store().config.telegramToken, TOKEN);
+  assert.match(env.net.uninstallUrl, /sendMessage\?chat_id=987654321&text=/);
+});
+
+test('telegram: instant alert on unlock', async () => {
+  const env = createEnv();
+  await withTelegram(env);
+  env.net.sent.length = 0;
+  await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', minutes: 5 });
+  await settle();
+  const msg = env.net.sent.find((m) => m.body.text.includes('Mở khoá'));
+  assert.ok(msg);
+  assert.equal(msg.url, 'https://api.telegram.org/bot' + TOKEN + '/sendMessage');
+  assert.equal(msg.body.chat_id, '987654321');
+  assert.equal(msg.body.parse_mode, 'HTML');
+  assert.match(msg.body.text, /facebook\.com/);
+  assert.match(msg.body.text, /Laptop/);
+});
+
+test('telegram: turning it off warns the old chat first', async () => {
+  const env = createEnv();
+  await withTelegram(env);
+  env.net.sent.length = 0;
+  await env.send({ type: 'saveSettings', password: 'pass1234', settings: { telegramEnabled: false } });
+  await settle();
+  assert.ok(env.net.sent.some((m) => m.body.chat_id === '987654321' && /TẮT báo cáo Telegram/.test(m.body.text)));
+  assert.equal(env.net.uninstallUrl, '');
+});
+
+test('telegram: daily report is sent once after report time, with retry on failure', async () => {
+  const env = createEnv();
+  // Report time = start of today, so a report for today is "due"; but enabling skips the current one.
+  await withTelegram(env, { reportTime: '00:00' });
+  await env.send({ type: 'pageview', url: 'https://youtube.com/watch?v=1', visitId: 'a' }, tabSender(1));
+  await env.send({ type: 'heartbeat', url: 'https://youtube.com/watch?v=1', ms: 30000, visitId: 'a' }, tabSender(1));
+  env.net.sent.length = 0;
+  env.listeners.alarm({ name: 'tick' });
+  await settle();
+  assert.equal(env.net.sent.length, 0, 'no catch-up of the day it was enabled');
+
+  // Pretend the last report was yesterday -> today's report goes out, once.
+  const y = BLN.dayKey(BLN.startOfDay(Date.now()) - 43200000);
+  env.store().telegram = { lastReportDay: y, retryAt: 0 };
+  env.net.fail = true;
+  env.listeners.alarm({ name: 'tick' });
+  await settle();
+  assert.equal(env.net.sent.length, 1);
+  assert.equal(env.store().telegram.lastReportDay, y);
+  assert.match(env.store().telegram.lastError, /Unauthorized/);
+  env.listeners.alarm({ name: 'tick' });
+  await settle();
+  assert.equal(env.net.sent.length, 1, 'waits before retrying');
+
+  env.net.fail = false;
+  env.store().telegram.retryAt = 0;
+  env.listeners.alarm({ name: 'tick' });
+  await settle();
+  assert.equal(env.net.sent.length, 2);
+  const report = env.net.sent[1].body.text;
+  assert.match(report, /báo cáo/);
+  assert.match(report, /youtube\.com/);
+  assert.equal(env.store().telegram.lastReportDay, BLN.dayKey(Date.now()));
+  env.listeners.alarm({ name: 'tick' });
+  await settle();
+  assert.equal(env.net.sent.length, 2);
+});
+
+test('telegram: test message uses draft values and needs a session', async () => {
+  const env = createEnv();
+  await configured(env);
+  assert.equal((await env.send({ type: 'telegramTest', token: 'nope', telegramToken: TOKEN, telegramChatId: '42424' })).error, 'session_expired');
+  const v = await env.send({ type: 'verify', password: 'pass1234' });
+  env.net.sent.length = 0;
+  const r = await env.send({ type: 'telegramTest', token: v.token, telegramToken: TOKEN, telegramChatId: '42424' });
+  assert.equal(r.ok, true);
+  assert.equal(env.net.sent[0].body.chat_id, '42424');
+  assert.match(env.net.sent[0].body.text, /Kết nối Telegram thành công/);
+  env.net.fail = true;
+  const f = await env.send({ type: 'telegramTest', token: v.token, telegramToken: TOKEN, telegramChatId: '42424' });
+  assert.equal(f.error, 'telegram_send');
+  assert.equal(f.detail, 'Unauthorized');
 });

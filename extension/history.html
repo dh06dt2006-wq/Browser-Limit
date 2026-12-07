@@ -62,6 +62,10 @@
       <h2>Nhập mật khẩu để xem lịch sử</h2>
       <form id="loginForm" autocomplete="off">
         <input type="password" id="loginPw" required autofocus>
+        <div id="loginCodeBox" class="hidden">
+          <label for="loginCode">Mã xác thực 2 lớp</label>
+          <input type="text" id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="6 số trong Google Authenticator">
+        </div>
         <div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit">Xem</button></div>
         <p class="error" id="loginErr"></p>
       </form>
@@ -129,7 +133,7 @@
           <select id="evFilter">
             <option value="">Tất cả sự kiện</option>
             <option value="unlock">Mở khoá</option>
-            <option value="wrong_password">Nhập sai mật khẩu / khoá nhập</option>
+            <option value="wrong_password">Nhập sai mật khẩu / mã / khoá nhập</option>
             <option value="changes">Thay đổi danh sách & cài đặt</option>
           </select>
         </div>

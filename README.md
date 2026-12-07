@@ -8,13 +8,17 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - **Lịch chặn theo giờ**: mỗi trang chọn *Luôn luôn* hoặc *Theo lịch*. Tạo các khung giờ (chọn ngày trong tuần + giờ bắt đầu/kết thúc, hỗ trợ qua đêm như 22:00 → 06:00). Trong khung giờ trang bị chặn (cần mật khẩu để mở); ngoài khung giờ dùng tự do. Đến giờ bắt đầu, tab đang mở bị khoá ngay; hết khung giờ, màn hình khoá tự mở lại trang.
 - **Chế độ “Chỉ cho phép”** (allowlist): chặn **mọi** trang web trừ danh sách được phép (vd chỉ cho `google.com`, `wikipedia.org`, `classroom.google.com`). Áp dụng luôn luôn hoặc chỉ trong khung giờ của Lịch chặn (ngoài giờ thì danh sách chặn thường hoạt động như cũ). Trang không được phép vẫn mở được bằng mật khẩu + thời gian, tính theo tên miền chính (mở `youtube.com` là mở luôn `m.youtube.com`).
 - **Cho phép vĩnh viễn ngay từ màn hình khoá** (cần mật khẩu): trang bị chặn vì chế độ “Chỉ cho phép” → *Thêm vào danh sách cho phép* (chọn chỉ host đó, vd `accounts.google.com`, hoặc cả tên miền chính `google.com`); trang nằm trong danh sách chặn → *Xoá khỏi danh sách chặn*.
-- **Lịch sử sử dụng**: ghi thời gian dùng thực tế từng trang (chỉ tính khi tab đang hiển thị và cửa sổ đang được focus), số lượt truy cập, số lần bị chặn, và nhật ký sự kiện (mở khoá bao nhiêu phút, nhập sai mật khẩu, bị khoá nhập, thêm/bỏ trang, đổi cài đặt...). Trang **Lịch sử** (cần mật khẩu) có biểu đồ theo ngày, bảng các trang dùng nhiều nhất, lọc nhật ký, xuất CSV, xoá lịch sử. Popup hiện tổng thời gian hôm nay + 3 trang dùng nhiều nhất. Tuỳ chọn: bật/tắt, số ngày lưu (mặc định 30), có ghi cửa sổ ẩn danh không. Dữ liệu chỉ lưu trên máy, không gửi đi đâu.
+- **Lịch sử sử dụng**: ghi thời gian dùng thực tế từng trang (chỉ tính khi tab đang hiển thị và cửa sổ đang được focus), số lượt truy cập, số lần bị chặn, và nhật ký sự kiện (mở khoá bao nhiêu phút, nhập sai mật khẩu, bị khoá nhập, thêm/bỏ trang, đổi cài đặt...). Trang **Lịch sử** (cần mật khẩu) có biểu đồ theo ngày, bảng các trang dùng nhiều nhất, lọc nhật ký, xuất CSV, xoá lịch sử. Popup hiện tổng thời gian hôm nay + 3 trang dùng nhiều nhất. Tuỳ chọn: bật/tắt, số ngày lưu (mặc định 30), có ghi cửa sổ ẩn danh không. Dữ liệu chỉ lưu trên máy; chỉ bản tóm tắt được gửi đi nếu bạn bật báo cáo Telegram.
 - **Ghi từng URL đã truy cập**: mỗi lượt mở trang được ghi lại (thời điểm, URL đầy đủ, tiêu đề, thời gian ở lại), kể cả khi trang đổi URL mà không tải lại như từng video YouTube; lần bị chặn cũng được ghi (“Bị chặn”). Trong trang Lịch sử, **bấm vào tên miền** để xem danh sách URL của tên miền đó, tìm kiếm, mở lại link, xuất CSV. Tắt riêng được trong Cài đặt → Lịch sử.
 - Giới hạn tổng thời gian **mỗi ngày** cho từng trang (tuỳ chọn). Hết quota thì không mở được tới hôm sau, kể cả có mật khẩu.
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
 - **Chạy cả ở chế độ ẩn danh/riêng tư** (cần bật quyền một lần, xem bên dưới). Nếu chưa bật, popup và trang Cài đặt hiện cảnh báo đỏ kèm nút mở thẳng trang bật quyền. Trạng thái mở khoá dùng chung giữa cửa sổ thường và ẩn danh.
 - **Chốt chặn không cho tự tắt/gỡ** (2 lớp, xem mục “Khoá không cho tắt/gỡ extension”).
+- **Xác thực 2 lớp (Google Authenticator)**: Cài đặt → *Xác thực 2 lớp* → quét mã QR bằng Google Authenticator (hoặc Microsoft Authenticator, Authy, 1Password…) → nhập mã 6 số để xác nhận. Từ đó mọi thao tác cần mật khẩu (mở khoá trang, cho phép vĩnh viễn, vào Cài đặt/Lịch sử, mở trang quản lý extension) đều phải nhập thêm mã 6 số. Có **8 mã dự phòng** dùng một lần khi mất điện thoại (chỉ hiện một lần lúc bật; tạo bộ mới được). Mã TOTP chuẩn RFC 6238, chấp nhận lệch ±30 giây, mỗi mã chỉ dùng được một lần; nhập sai mã tính vào số lần nhập sai. Tắt 2 lớp cần mã hiện tại. Trang Cài đặt/Lịch sử không giữ mật khẩu trong bộ nhớ nữa mà dùng phiên đăng nhập 30 phút (tự gia hạn khi đang dùng; đổi mật khẩu sẽ đăng xuất các trang khác).
+- **Báo cáo hằng ngày qua Telegram**: mỗi ngày vào giờ đã chọn (mặc định 21:00) gửi tóm tắt: tổng thời gian, các trang dùng nhiều nhất (kèm %), số lượt truy cập, số lần bị chặn, các lần mở khoá, số lần nhập sai mật khẩu/mã, số lần đổi cài đặt. Nếu đúng giờ đó trình duyệt đang tắt, báo cáo được gửi bù khi mở lại; gửi lỗi sẽ thử lại sau 10 phút. Kèm **cảnh báo tức thì** (tuỳ chọn) khi: mở khoá, nhập sai quá nhiều lần, thêm trang được phép / bỏ trang chặn, đổi cài đặt / mật khẩu, mở trang quản lý extension, bật/tắt 2 lớp, dùng mã dự phòng, xoá lịch sử — và khi **extension bị gỡ** (trình duyệt mở URL báo về Telegram lúc gỡ). Tắt Telegram hoặc đổi người nhận sẽ báo trước cho người nhận cũ. Có nút **Gửi thử**; đặt *Tên thiết bị* để phân biệt khi nhiều máy cùng gửi về một chat.
+  - Cách cài: Telegram → **@BotFather** → `/newbot` → lấy token; người nhận mở bot và bấm **Start**; lấy chat ID qua **@userinfobot** (nhóm: thêm bot vào nhóm, ID là số âm `-100…`). Dán vào Cài đặt → *Báo cáo qua Telegram* → Gửi thử → bật → Lưu.
+  - Bot token được lưu trong storage của extension trên máy (không hiện lại trên trang Cài đặt). Lưu ý: URL báo gỡ extension chứa token, nên người gỡ có thể thấy nó — sau khi nhận báo gỡ, nên vào @BotFather `/revoke` để đổi token.
 - Mật khẩu lưu dạng hash PBKDF2‑SHA256 + salt, không lưu mật khẩu gốc.
 - Trạng thái mở khoá lưu theo mốc giờ tuyệt đối, nên đóng/mở lại trình duyệt không làm “reset” thời gian.
 
@@ -31,6 +35,7 @@ extension/        mã nguồn extension (Manifest V3, dùng chung cho mọi trì
   lib.js          hàm dùng chung
   history.html/js  trang lịch sử sử dụng (cần mật khẩu)
   guard.html/js    trang chặn chrome://extensions, about:addons... (cần mật khẩu)
+  vendor/qrcode.js thư viện vẽ mã QR (qrcode-generator, MIT) cho bước bật 2 lớp
 policies/         script cài policy để KHÔNG thể tắt/gỡ extension (Windows/macOS/Linux)
 scripts/build.sh  đóng gói zip vào dist/
 scripts/safari.sh chuyển thành app Safari (cần macOS + Xcode)
@@ -63,7 +68,7 @@ npm run safari          # = xcrun safari-web-extension-converter extension ...
 
 ## Sử dụng
 - **Popup** (bấm icon): xem trang hiện tại có bị chặn không, “Chặn trang này”, danh sách trang đang mở khoá + thời gian còn lại, nút **Khoá** ngay.
-- **Cài đặt**: danh sách chặn, chế độ chặn (luôn luôn / theo lịch), các khung giờ chặn, giới hạn phút/ngày từng trang, thời gian tối đa mỗi lần mở khoá, các mốc thời gian nhanh, số lần nhập sai, đổi mật khẩu.
+- **Cài đặt**: danh sách chặn, chế độ chặn (luôn luôn / theo lịch), các khung giờ chặn, giới hạn phút/ngày từng trang, thời gian tối đa mỗi lần mở khoá, các mốc thời gian nhanh, số lần nhập sai, lịch sử, báo cáo Telegram, xác thực 2 lớp, đổi mật khẩu.
 
 ## Phát triển
 ```bash

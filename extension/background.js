@@ -32,6 +32,18 @@ const DEFAULT_CONFIG = {
   historyDays: 30, // retention
   historyIncognito: true, // also record incognito/private windows
   historyUrls: true, // keep every visited URL (not just per-domain totals)
+  // Two-step verification (Google Authenticator / any TOTP app)
+  totpEnabled: false,
+  totpSecret: null, // base32
+  backupCodeHashes: [], // sha256 of unused one-time recovery codes
+  // Telegram: daily summary + instant alerts to a parent/accountability partner
+  telegramEnabled: false,
+  telegramToken: '', // bot token from @BotFather (never sent back to pages)
+  telegramChatId: '',
+  reportTime: '21:00',
+  telegramAlerts: true, // instant message on unlock, lockout, settings changes...
+  telegramUninstall: true, // message when the extension is removed
+  deviceName: '', // shown in messages, e.g. "Laptop của Minh"
 };
 
 const DEFAULT_STATE = {
@@ -39,6 +51,9 @@ const DEFAULT_STATE = {
   usage: { date: '', used: {} }, // used: domain -> ms used today
   failed: { count: 0, until: 0 },
   adminUntil: 0, // extension manager pages are open until this time
+  sessions: {}, // sha256(token) -> expiry; logged-in Settings/History pages
+  totpLastStep: 0, // last accepted TOTP step (replay protection)
+  totpPending: null, // { secret, created } while setting up 2FA
 };
 
 const TICK_ALARM = 'tick';
@@ -65,6 +80,9 @@ async function load() {
     usage: raw.usage && raw.usage.used ? raw.usage : { date: '', used: {} },
     failed: Object.assign({ count: 0, until: 0 }, raw.failed || {}),
     adminUntil: raw.adminUntil || 0,
+    sessions: Object.assign({}, raw.sessions || {}),
+    totpLastStep: raw.totpLastStep || 0,
+    totpPending: raw.totpPending || null,
   };
   const today = BL.dayKey(Date.now());
   if (state.usage.date !== today) state.usage = { date: today, used: {} };
@@ -266,7 +284,9 @@ function tick() {
     await saveState(state); // also persists a day rollover
     scheduleExpiries(state, config);
     pruneVisits(config, false).catch(() => {});
-  }).then(enforceAll);
+  })
+    .then(enforceAll)
+    .then(() => maybeSendReport().catch(() => {}));
 }
 
 /* ------------------------------------------------------------------- history */
@@ -322,6 +342,7 @@ function bumpSite(history, domain, field, amount) {
 }
 
 function logEvent(type, domain, detail, opts) {
+  alertTelegram(type, domain, detail, opts).catch(() => {});
   return updateHistory((h) => {
     h.events.push({ t: Date.now(), type, domain: domain || '', detail: detail || '' });
   }, opts);
@@ -411,26 +432,81 @@ function firstBlock(tabId, url) {
 
 /* ------------------------------------------------------------------ password */
 
+const SESSION_MS = 30 * 60000;
+
+/** Start a login session for the Settings/History pages. Mutates state; caller persists. */
+async function newSession(state, now) {
+  for (const [k, exp] of Object.entries(state.sessions)) if (exp <= now) delete state.sessions[k];
+  const keys = Object.keys(state.sessions);
+  if (keys.length >= 20) delete state.sessions[keys[0]];
+  const token = BL.randomBase32(20);
+  state.sessions[await BL.sha256Hex(token)] = now + SESSION_MS;
+  return token;
+}
+
+/** Accept a TOTP code or an unused backup code. Consumes backup codes. */
+async function checkSecondFactor(config, state, code, now) {
+  const c = String(code || '').trim();
+  if (!c) return { ok: false, error: 'code_required' };
+  const step = await BL.verifyTotp(config.totpSecret, c, now, state.totpLastStep || null);
+  if (step >= 0) {
+    state.totpLastStep = step;
+    return { ok: true };
+  }
+  const norm = BL.normalizeBackupCode(c);
+  if (norm.length === 8) {
+    const idx = config.backupCodeHashes.indexOf(await BL.sha256Hex(norm));
+    if (idx >= 0) {
+      config.backupCodeHashes = config.backupCodeHashes.filter((_, i) => i !== idx);
+      await saveConfig(config);
+      logEvent('backup_code_used', '', 'còn ' + config.backupCodeHashes.length + ' mã');
+      return { ok: true, usedBackup: true };
+    }
+  }
+  return { ok: false, error: 'wrong_code' };
+}
+
 /**
- * Verify a password, applying the failed-attempt lockout.
- * Mutates state.failed; caller must persist state.
+ * Authorize a privileged action. `creds` is { token } (logged-in page) or
+ * { password, code } where `code` is required once 2FA is on.
+ * Applies the failed-attempt lockout. Mutates state; caller must persist it.
  */
-async function checkPassword(config, state, password, now, context) {
+async function checkPassword(config, state, creds, now, context) {
   if (!isConfigured(config)) return { ok: false, error: 'not_configured' };
+  creds = creds && typeof creds === 'object' ? creds : { password: creds };
+
+  if (creds.token) {
+    const key = await BL.sha256Hex(String(creds.token));
+    const exp = state.sessions[key];
+    if (exp && exp > now) {
+      state.sessions[key] = now + SESSION_MS; // sliding expiry
+      return { ok: true, session: true };
+    }
+    if (exp) delete state.sessions[key];
+    return { ok: false, error: 'session_expired' };
+  }
+
   if (state.failed.until > now) return { ok: false, error: 'locked_out', until: state.failed.until };
-  const hash = await BL.hashPassword(String(password || ''), config.salt, config.iterations);
-  if (BL.safeEqual(hash, config.passwordHash)) {
+  const hash = await BL.hashPassword(String(creds.password || ''), config.salt, config.iterations);
+  const passwordOk = BL.safeEqual(hash, config.passwordHash);
+  let error = passwordOk ? '' : 'wrong_password';
+  if (passwordOk && config.totpEnabled) {
+    const second = await checkSecondFactor(config, state, creds.code, now);
+    if (second.error === 'code_required') return second; // not an attempt yet
+    if (!second.ok) error = second.error;
+  }
+  if (!error) {
     state.failed = { count: 0, until: 0 };
     return { ok: true };
   }
   state.failed.count += 1;
-  logEvent('wrong_password', context);
+  logEvent(error, context);
   if (state.failed.count >= config.maxAttempts) {
     state.failed = { count: 0, until: now + config.lockoutMin * 60000 };
     logEvent('lockout', context, config.lockoutMin + ' phút');
     return { ok: false, error: 'locked_out', until: state.failed.until };
   }
-  return { ok: false, error: 'wrong_password', attemptsLeft: config.maxAttempts - state.failed.count };
+  return { ok: false, error, attemptsLeft: config.maxAttempts - state.failed.count };
 }
 
 async function makePasswordFields(password) {
@@ -465,6 +541,15 @@ function publicSettings(config, state, now) {
     historyDays: config.historyDays,
     historyIncognito: config.historyIncognito,
     historyUrls: config.historyUrls,
+    totpEnabled: !!config.totpEnabled,
+    backupCodesLeft: config.totpEnabled ? config.backupCodeHashes.length : 0,
+    telegramEnabled: !!config.telegramEnabled,
+    telegramTokenHint: tokenHint(config.telegramToken),
+    telegramChatId: config.telegramChatId,
+    reportTime: config.reportTime,
+    telegramAlerts: config.telegramAlerts,
+    telegramUninstall: config.telegramUninstall,
+    deviceName: config.deviceName,
     guardManagement: config.guardManagement,
     adminMinutes: config.adminMinutes,
     maxAttempts: config.maxAttempts,
@@ -531,6 +616,169 @@ function sanitizeSettings(input, current) {
   };
 }
 
+
+/* ------------------------------------------------------------------ Telegram */
+/*
+ * storage.local.telegram = { lastReportDay, retryAt, lastError, lastSentAt }
+ * Only the regular (non-incognito) instance sends the daily report so it goes out once.
+ */
+
+const TG_API = 'https://api.telegram.org/bot';
+const TG_RETRY_MS = 10 * 60000;
+
+const ALERTS = {
+  unlock: ['🔓', 'Mở khoá'],
+  lockout: ['⛔️', 'Nhập sai quá nhiều lần — đã khoá nhập'],
+  allowlist_add: ['➕', 'Thêm vào danh sách cho phép'],
+  blocklist_remove: ['➖', 'Bỏ khỏi danh sách chặn'],
+  admin_unlock: ['🧩', 'Mở trang quản lý extension'],
+  settings_saved: ['⚙️', 'Cài đặt đã thay đổi'],
+  password_changed: ['🔑', 'Đổi mật khẩu'],
+  history_cleared: ['🗑', 'Xoá lịch sử'],
+  totp_enabled: ['🛡', 'Bật xác thực 2 lớp'],
+  totp_disabled: ['⚠️', 'TẮT xác thực 2 lớp'],
+  backup_code_used: ['🧾', 'Dùng mã dự phòng'],
+  backup_codes_renewed: ['🧾', 'Tạo mã dự phòng mới'],
+};
+
+function inIncognitoInstance() {
+  return !!(ext.extension && ext.extension.inIncognitoContext);
+}
+
+function telegramReady(config) {
+  return !!(
+    config.telegramEnabled &&
+    isConfigured(config) &&
+    BL.validTelegramToken(config.telegramToken) &&
+    BL.validTelegramChat(config.telegramChatId)
+  );
+}
+
+function deviceLine(config) {
+  return config.deviceName ? '💻 ' + BL.escapeHtml(config.deviceName) + '\n' : '';
+}
+
+/** POST sendMessage. Resolves { ok } or { ok:false, error } — never throws. */
+async function tgSend(token, chatId, text) {
+  if (typeof fetch !== 'function') return { ok: false, error: 'no_fetch' };
+  try {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : null;
+    const res = await fetch(TG_API + token + '/sendMessage', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML', disable_web_page_preview: true }),
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (e) {}
+    if (res.ok && data.ok) return { ok: true };
+    return { ok: false, error: data.description || 'HTTP ' + res.status };
+  } catch (e) {
+    return { ok: false, error: 'network: ' + (e && e.message ? e.message : String(e)) };
+  }
+}
+
+async function loadTelegram() {
+  const data = await ext.storage.local.get(['telegram']);
+  return Object.assign({ lastReportDay: '', retryAt: 0, lastError: '', lastSentAt: 0 }, data.telegram || {});
+}
+
+async function alertTelegram(type, domain, detail, opts) {
+  if (!ALERTS[type]) return;
+  const { config } = await load();
+  if (!telegramReady(config) || !config.telegramAlerts) return;
+  const [icon, label] = ALERTS[type];
+  const parts = [icon + ' <b>' + label + '</b>'];
+  if (domain) parts.push('🌐 ' + BL.escapeHtml(domain));
+  if (detail) parts.push('ℹ️ ' + BL.escapeHtml(detail));
+  if (opts && opts.incognito) parts.push('🕶 Cửa sổ ẩn danh');
+  parts.push('🕒 ' + BL.formatTime(Date.now()) + ' ' + BL.formatDay(BL.dayKey(Date.now())));
+  await tgSend(config.telegramToken, config.telegramChatId, deviceLine(config) + parts.join('\n'));
+}
+
+/** The day whose report is due: today once reportTime has passed, else yesterday. */
+function reportTargetDay(config, now) {
+  const at = BL.parseTime(config.reportTime);
+  const minutes = new Date(now).getHours() * 60 + new Date(now).getMinutes();
+  return at !== null && minutes >= at ? BL.dayKey(now) : BL.dayKey(BL.startOfDay(now) - 43200000);
+}
+
+async function buildReport(config, day, partial) {
+  const history = await loadHistory();
+  const events = history.events.filter((e) => BL.dayKey(e.t) === day);
+  return BL.dailyReport(day, history.days[day] || {}, events, {
+    partial,
+    device: config.deviceName,
+    historyOff: !config.historyEnabled,
+  });
+}
+
+let reportInFlight = false;
+async function maybeSendReport() {
+  if (reportInFlight || inIncognitoInstance()) return;
+  const { config } = await load();
+  if (!telegramReady(config)) return;
+  const now = Date.now();
+  const tg = await loadTelegram();
+  const day = reportTargetDay(config, now);
+  if (tg.lastReportDay >= day || tg.retryAt > now) return;
+  reportInFlight = true;
+  try {
+    const res = await tgSend(config.telegramToken, config.telegramChatId, await buildReport(config, day, false));
+    const latest = await loadTelegram();
+    if (res.ok) Object.assign(latest, { lastReportDay: day, retryAt: 0, lastError: '', lastSentAt: now });
+    else Object.assign(latest, { retryAt: now + TG_RETRY_MS, lastError: res.error });
+    await ext.storage.local.set({ telegram: latest });
+  } finally {
+    reportInFlight = false;
+  }
+}
+
+/** Opened by the browser after the extension is removed: tells the chat about it. */
+function updateUninstallUrl(config) {
+  if (!ext.runtime.setUninstallURL || inIncognitoInstance()) return;
+  let url = '';
+  if (telegramReady(config) && config.telegramUninstall) {
+    const text = (config.deviceName ? config.deviceName + ': ' : '') + '🚨 Browser Limit vừa bị GỠ khỏi trình duyệt.';
+    url =
+      TG_API + config.telegramToken + '/sendMessage?chat_id=' + encodeURIComponent(config.telegramChatId) + '&text=' + encodeURIComponent(text);
+    if (url.length > 1000) url = '';
+  }
+  try {
+    const r = ext.runtime.setUninstallURL(url);
+    if (r && r.catch) r.catch(() => {});
+  } catch (e) {}
+}
+
+/** Telegram fields of a settings save. Returns { fields } or { error }. */
+function sanitizeTelegram(input, current) {
+  const token = typeof input.telegramToken === 'string' ? input.telegramToken.trim() : '';
+  if (token && !BL.validTelegramToken(token)) return { error: 'telegram_token' };
+  const chat = typeof input.telegramChatId === 'string' ? input.telegramChatId.trim() : current.telegramChatId;
+  const fields = {
+    telegramEnabled: input.telegramEnabled === true,
+    telegramToken: token || current.telegramToken,
+    telegramChatId: chat,
+    reportTime: BL.parseTime(input.reportTime) !== null ? String(input.reportTime).trim().padStart(5, '0') : current.reportTime,
+    telegramAlerts: input.telegramAlerts !== false,
+    telegramUninstall: input.telegramUninstall !== false,
+    deviceName: String(input.deviceName || '').trim().slice(0, 60),
+  };
+  if (fields.telegramEnabled) {
+    if (!BL.validTelegramToken(fields.telegramToken)) return { error: 'telegram_token' };
+    if (!BL.validTelegramChat(fields.telegramChatId)) return { error: 'telegram_chat' };
+  }
+  return { fields };
+}
+
+function tokenHint(token) {
+  return token ? token.split(':')[0] + ':…' + token.slice(-4) : '';
+}
+
 /* ------------------------------------------------------------------ messages */
 
 const handlers = {
@@ -566,6 +814,7 @@ const handlers = {
       dailyLimitMin: (siteFor(config, domain) || {}).dailyLimitMin || 0,
       maxSessionMin: config.maxSessionMin,
       presets: config.presets,
+      totp: !!config.totpEnabled,
       lockedOutUntil: state.failed.until > now ? state.failed.until : 0,
     };
   },
@@ -582,7 +831,7 @@ const handlers = {
       const remaining = remainingTodayMs(config, state, domain, now);
       if (remaining !== null && remaining < 1000) return { ok: false, error: 'daily_limit' };
 
-      const check = await checkPassword(config, state, msg.password, now, msg.domain);
+      const check = await checkPassword(config, state, msg, now, msg.domain);
       await saveState(state);
       if (!check.ok) return check;
 
@@ -614,7 +863,7 @@ const handlers = {
       const rule = ruleFor(config, host || domain, now);
       if (!rule) return { ok: true, url: BL.safeReturnUrl(msg.url, domain) };
 
-      const check = await checkPassword(config, state, msg.password, now, msg.domain);
+      const check = await checkPassword(config, state, msg, now, msg.domain);
       await saveState(state);
       if (!check.ok) return check;
 
@@ -667,6 +916,7 @@ const handlers = {
       .sort((a, b) => b.ms - a.ms);
     return {
       configured: isConfigured(config),
+      totp: !!config.totpEnabled,
       today: config.historyEnabled ? { totalMs: today.reduce((a, x) => a + x.ms, 0), top: today.slice(0, 3) } : null,
       allowlist: config.allowlistEnabled ? { active: allowlistActive(config, now), count: config.allowed.length } : null,
       current: host
@@ -736,7 +986,7 @@ const handlers = {
     return exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, msg.password, now, 'admin');
+      const check = await checkPassword(config, state, msg, now, 'admin');
       if (check.ok) {
         state.adminUntil = now + config.adminMinutes * 60000;
         logEvent('admin_unlock', '', config.adminMinutes + ' phút');
@@ -764,6 +1014,7 @@ const handlers = {
     return {
       guarded: guardedNow(config, state, now),
       adminMinutes: config.adminMinutes,
+      totp: !!config.totpEnabled,
       lockedOutUntil: state.failed.until > now ? state.failed.until : 0,
     };
   },
@@ -772,10 +1023,12 @@ const handlers = {
   async verify(msg) {
     return exclusive(async () => {
       const { config, state } = await load();
-      const check = await checkPassword(config, state, msg.password, Date.now(), 'settings');
+      const now = Date.now();
+      const check = await checkPassword(config, state, msg, now, 'settings');
+      const token = check.ok && !check.session ? await newSession(state, now) : msg.token;
       await saveState(state);
       if (!check.ok) return check;
-      return { ok: true, settings: publicSettings(config, state, Date.now()) };
+      return { ok: true, token, settings: publicSettings(config, state, now) };
     });
   },
 
@@ -783,13 +1036,40 @@ const handlers = {
     const result = await exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, msg.password, now, 'settings');
+      const check = await checkPassword(config, state, msg, now, 'settings');
       if (!check.ok) {
         await saveState(state);
         return check;
       }
-      Object.assign(config, sanitizeSettings(msg.settings || {}, config));
-      logEvent('settings_saved');
+      const input = msg.settings || {};
+      const tg = sanitizeTelegram(input, config);
+      if (tg.error) return { ok: false, error: tg.error };
+      const before = Object.assign({}, config);
+      Object.assign(config, sanitizeSettings(input, config), tg.fields);
+      const wasReady = telegramReady(before);
+      const moved =
+        wasReady &&
+        (!telegramReady(config) ||
+          config.telegramToken !== before.telegramToken ||
+          config.telegramChatId !== before.telegramChatId ||
+          (before.telegramAlerts && !config.telegramAlerts));
+      if (moved) {
+        // Tell the old destination before it stops hearing from us.
+        const what = !config.telegramEnabled ? 'TẮT báo cáo Telegram' : !config.telegramAlerts ? 'tắt cảnh báo tức thì' : 'đổi bot/chat nhận báo cáo';
+        await tgSend(before.telegramToken, before.telegramChatId, deviceLine(before) + '⚠️ <b>Cài đặt Telegram vừa bị thay đổi:</b> ' + what + '.');
+        logEvent('telegram_changed', '', what);
+      } else {
+        logEvent('settings_saved');
+      }
+      if (!wasReady && telegramReady(config)) {
+        // First report is the next one due, not a catch-up of earlier days.
+        const t = await loadTelegram();
+        t.lastReportDay = reportTargetDay(config, now);
+        t.retryAt = 0;
+        t.lastError = '';
+        await ext.storage.local.set({ telegram: t });
+      }
+      updateUninstallUrl(config);
       for (const d of Object.keys(state.unlocks)) if (!ruleFor(config, d, now)) finishUnlock(state, d, now);
       await saveConfig(config);
       await saveState(state);
@@ -803,15 +1083,136 @@ const handlers = {
   async changePassword(msg) {
     return exclusive(async () => {
       const { config, state } = await load();
-      const check = await checkPassword(config, state, msg.oldPassword, Date.now(), 'settings');
+      const creds = msg.token ? { token: msg.token } : { password: msg.oldPassword, code: msg.code };
+      const check = await checkPassword(config, state, creds, Date.now(), 'settings');
       await saveState(state);
       if (!check.ok) return check;
       if (!validPassword(msg.newPassword)) return { ok: false, error: 'weak_password' };
       Object.assign(config, await makePasswordFields(msg.newPassword));
+      // Other logged-in pages (e.g. a forgotten History tab) must log in again.
+      const keep = msg.token ? await BL.sha256Hex(String(msg.token)) : '';
+      for (const k of Object.keys(state.sessions)) if (k !== keep) delete state.sessions[k];
       await saveConfig(config);
+      await saveState(state);
       logEvent('password_changed');
       return { ok: true };
     });
+  },
+
+  /** Settings/History page: end the login session. */
+  async logout(msg) {
+    await exclusive(async () => {
+      const { state } = await load();
+      delete state.sessions[await BL.sha256Hex(String(msg.token || ''))];
+      await saveState(state);
+    });
+    return { ok: true };
+  },
+
+  /** 2FA setup step 1 (logged in): create a secret to scan. Nothing changes until confirmed. */
+  async totpBegin(msg) {
+    return exclusive(async () => {
+      const { config, state } = await load();
+      const check = await checkPassword(config, state, { token: msg.token }, Date.now(), 'settings');
+      if (!check.ok) return check;
+      if (config.totpEnabled) return { ok: false, error: 'already_enabled' };
+      const secret = BL.randomBase32(20);
+      state.totpPending = { secret, created: Date.now() };
+      await saveState(state);
+      return { ok: true, secret, uri: BL.otpauthUri(secret, 'Mật khẩu', 'Browser Limit') };
+    });
+  },
+
+  /** 2FA setup step 2: the app shows the right code -> turn 2FA on, hand out backup codes once. */
+  async totpConfirm(msg) {
+    return exclusive(async () => {
+      const { config, state } = await load();
+      const now = Date.now();
+      const check = await checkPassword(config, state, { token: msg.token }, now, 'settings');
+      if (!check.ok) return check;
+      const pending = state.totpPending;
+      if (!pending || now - pending.created > 30 * 60000) return { ok: false, error: 'no_pending' };
+      const step = await BL.verifyTotp(pending.secret, msg.code, now, null);
+      if (step < 0) return { ok: false, error: 'wrong_code' };
+      const codes = BL.backupCodes(8);
+      config.totpEnabled = true;
+      config.totpSecret = pending.secret;
+      config.backupCodeHashes = await Promise.all(codes.map((c) => BL.sha256Hex(BL.normalizeBackupCode(c))));
+      state.totpPending = null;
+      state.totpLastStep = step;
+      await saveConfig(config);
+      await saveState(state);
+      logEvent('totp_enabled');
+      return { ok: true, backupCodes: codes };
+    });
+  },
+
+  /** Turn 2FA off: needs the session AND a current code (or a backup code). */
+  async totpDisable(msg) {
+    return exclusive(async () => {
+      const { config, state } = await load();
+      const now = Date.now();
+      const check = await checkPassword(config, state, { token: msg.token }, now, 'settings');
+      if (!check.ok) return check;
+      if (!config.totpEnabled) return { ok: true };
+      const second = await checkSecondFactor(config, state, msg.code, now);
+      if (!second.ok) {
+        await saveState(state);
+        return second;
+      }
+      config.totpEnabled = false;
+      config.totpSecret = null;
+      config.backupCodeHashes = [];
+      await saveConfig(config);
+      await saveState(state);
+      logEvent('totp_disabled');
+      return { ok: true };
+    });
+  },
+
+  /** New set of backup codes (the old ones stop working). Needs session + current code. */
+  async totpNewBackupCodes(msg) {
+    return exclusive(async () => {
+      const { config, state } = await load();
+      const now = Date.now();
+      const check = await checkPassword(config, state, { token: msg.token }, now, 'settings');
+      if (!check.ok) return check;
+      if (!config.totpEnabled) return { ok: false, error: 'not_enabled' };
+      const second = await checkSecondFactor(config, state, msg.code, now);
+      await saveState(state);
+      if (!second.ok) return second;
+      const codes = BL.backupCodes(8);
+      config.backupCodeHashes = await Promise.all(codes.map((c) => BL.sha256Hex(BL.normalizeBackupCode(c))));
+      await saveConfig(config);
+      logEvent('backup_codes_renewed');
+      return { ok: true, backupCodes: codes };
+    });
+  },
+
+  /** Settings: send a test message + today's summary so far (draft values allowed). */
+  async telegramTest(msg) {
+    const { config, check } = await exclusive(async () => {
+      const loaded = await load();
+      const res = await checkPassword(loaded.config, loaded.state, { token: msg.token }, Date.now(), 'settings');
+      await saveState(loaded.state);
+      return { config: loaded.config, check: res };
+    });
+    if (!check.ok) return check;
+    const token = msg.telegramToken ? String(msg.telegramToken).trim() : config.telegramToken;
+    const chat = msg.telegramChatId ? String(msg.telegramChatId).trim() : config.telegramChatId;
+    if (!BL.validTelegramToken(token)) return { ok: false, error: 'telegram_token' };
+    if (!BL.validTelegramChat(chat)) return { ok: false, error: 'telegram_chat' };
+    const draft = Object.assign({}, config, { deviceName: msg.deviceName != null ? String(msg.deviceName).trim().slice(0, 60) : config.deviceName });
+    const text = '✅ Kết nối Telegram thành công. Báo cáo hằng ngày sẽ gửi lúc ' + BL.escapeHtml(config.reportTime) + '.\n\n' + (await buildReport(draft, BL.dayKey(Date.now()), true));
+    const res = await tgSend(token, chat, text);
+    return res.ok ? { ok: true } : { ok: false, error: 'telegram_send', detail: res.error };
+  },
+
+  /** Settings page: last report status. */
+  async telegramStatus() {
+    const { config } = await load();
+    const tg = await loadTelegram();
+    return { ok: true, ready: telegramReady(config), lastReportDay: tg.lastReportDay, lastSentAt: tg.lastSentAt, lastError: tg.lastError };
   },
 
   /** Content script: the page was visible and focused for `ms`. */
@@ -880,7 +1281,7 @@ const handlers = {
   async getVisits(msg) {
     const check = await exclusive(async () => {
       const { config, state } = await load();
-      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      const res = await checkPassword(config, state, msg, Date.now(), 'history');
       await saveState(state);
       return res;
     });
@@ -902,7 +1303,9 @@ const handlers = {
   async getHistory(msg) {
     const check = await exclusive(async () => {
       const { config, state } = await load();
-      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      const now = Date.now();
+      const res = await checkPassword(config, state, msg, now, 'history');
+      if (res.ok) res.token = res.session ? msg.token : await newSession(state, now);
       await saveState(state);
       return res;
     });
@@ -912,6 +1315,7 @@ const handlers = {
     pruneHistory(history, config, Date.now());
     return {
       ok: true,
+      token: check.token,
       days: history.days,
       events: history.events,
       settings: { historyEnabled: config.historyEnabled, historyDays: config.historyDays, historyIncognito: config.historyIncognito },
@@ -921,7 +1325,7 @@ const handlers = {
   async clearHistory(msg) {
     const check = await exclusive(async () => {
       const { config, state } = await load();
-      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      const res = await checkPassword(config, state, msg, Date.now(), 'history');
       await saveState(state);
       return res;
     });
@@ -975,6 +1379,7 @@ ext.storage.onChanged.addListener((changes, area) => {
 function boot() {
   ext.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
   tick();
+  load().then(({ config }) => updateUninstallUrl(config));
 }
 
 ext.runtime.onStartup.addListener(boot);

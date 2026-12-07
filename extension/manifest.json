@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Browser Limit",
   "short_name": "Browser Limit",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Chặn các trang web gây xao nhãng. Mở khoá bằng mật khẩu, có giới hạn thời gian, hết giờ tự khoá lại.",
   "permissions": ["storage", "unlimitedStorage", "tabs", "webNavigation", "alarms"],
   "host_permissions": ["<all_urls>"],

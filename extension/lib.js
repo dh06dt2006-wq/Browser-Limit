@@ -297,7 +297,219 @@
     };
   }
 
+  /* ------------------------------------------------ TOTP (RFC 6238, Google Authenticator) */
+
+  const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+  function base32Encode(bytes) {
+    let bits = 0;
+    let value = 0;
+    let out = '';
+    for (const b of bytes) {
+      value = (value << 8) | b;
+      bits += 8;
+      while (bits >= 5) {
+        out += B32[(value >>> (bits - 5)) & 31];
+        bits -= 5;
+      }
+    }
+    if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+    return out;
+  }
+
+  function base32Decode(str) {
+    const clean = String(str || '').toUpperCase().replace(/[\s=-]/g, '');
+    let bits = 0;
+    let value = 0;
+    const out = [];
+    for (const ch of clean) {
+      const idx = B32.indexOf(ch);
+      if (idx < 0) throw new Error('invalid base32');
+      value = (value << 5) | idx;
+      bits += 5;
+      if (bits >= 8) {
+        out.push((value >>> (bits - 8)) & 255);
+        bits -= 8;
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  function randomBase32(byteLength) {
+    const bytes = new Uint8Array(byteLength);
+    crypto.getRandomValues(bytes);
+    return base32Encode(bytes);
+  }
+
+  /** HOTP code for a counter (RFC 4226). */
+  async function hotp(secretB32, counter, digits) {
+    const key = await crypto.subtle.importKey('raw', base32Decode(secretB32), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+    const msg = new Uint8Array(8);
+    let c = counter;
+    for (let i = 7; i >= 0; i--) {
+      msg[i] = c & 255;
+      c = Math.floor(c / 256);
+    }
+    const h = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg));
+    const off = h[h.length - 1] & 15;
+    const bin = ((h[off] & 127) << 24) | (h[off + 1] << 16) | (h[off + 2] << 8) | h[off + 3];
+    return String(bin % Math.pow(10, digits || 6)).padStart(digits || 6, '0');
+  }
+
+  function totpStep(now) {
+    return Math.floor(now / 1000 / 30);
+  }
+
+  /**
+   * Check a 6-digit code, allowing one 30 s step of clock drift either way.
+   * Returns the matched step, or -1. Steps <= `lastStep` are refused (no replay).
+   */
+  async function verifyTotp(secretB32, code, now, lastStep) {
+    const c = String(code || '').replace(/\s/g, '');
+    if (!/^\d{6}$/.test(c)) return -1;
+    const step = totpStep(now);
+    for (const s of [step, step - 1, step + 1]) {
+      if (lastStep != null && s <= lastStep) continue;
+      if ((await hotp(secretB32, s, 6)) === c) return s;
+    }
+    return -1;
+  }
+
+  function otpauthUri(secretB32, label, issuer) {
+    return (
+      'otpauth://totp/' + encodeURIComponent(issuer) + ':' + encodeURIComponent(label) +
+      '?secret=' + secretB32 + '&issuer=' + encodeURIComponent(issuer) + '&algorithm=SHA1&digits=6&period=30'
+    );
+  }
+
+  /** One-time recovery codes like "k7m2-9xqa". */
+  function backupCodes(n) {
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      let s = '';
+      for (const b of bytes) s += alphabet[b % alphabet.length];
+      out.push(s.slice(0, 4) + '-' + s.slice(4));
+    }
+    return out;
+  }
+
+  function normalizeBackupCode(code) {
+    return String(code || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+
+  /** Message for a failed password/2FA check, or '' when the page handles it itself. */
+  function authError(res) {
+    const err = res ? res.error : 'internal';
+    const left = res && res.attemptsLeft != null ? ' Còn ' + res.attemptsLeft + ' lần thử.' : '';
+    if (err === 'wrong_password') return 'Sai mật khẩu.' + left;
+    if (err === 'wrong_code') return 'Mã xác thực sai hoặc đã dùng rồi.' + left;
+    if (err === 'code_required') return 'Nhập mã 6 số trong Google Authenticator (hoặc một mã dự phòng).';
+    if (err === 'session_expired') return 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.';
+    if (err === 'locked_out') return 'Nhập sai quá nhiều lần. Thử lại sau ' + formatClock((res.until || 0) - Date.now()) + '.';
+    return 'Có lỗi xảy ra (' + err + ').';
+  }
+
+  /* ------------------------------------------------------------ Telegram */
+
+  function escapeHtml(text) {
+    return String(text == null ? '' : text).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  }
+
+  /** Bot token from @BotFather, e.g. 123456789:AAH...  */
+  function validTelegramToken(token) {
+    return typeof token === 'string' && /^\d{5,15}:[A-Za-z0-9_-]{30,64}$/.test(token.trim());
+  }
+
+  /** Numeric chat id (negative for groups) or @channelname. */
+  function validTelegramChat(chat) {
+    return typeof chat === 'string' && /^(-?\d{3,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$/.test(chat.trim());
+  }
+
+  function formatDuration(ms) {
+    const min = Math.round(ms / 60000);
+    if (ms > 0 && min === 0) return '< 1 phút';
+    return formatMinutes(min);
+  }
+
+  function formatDay(key) {
+    const [y, m, d] = key.split('-');
+    const wd = DAY_NAMES[new Date(Number(y), Number(m) - 1, Number(d)).getDay()];
+    return wd + ', ' + d + '/' + m + '/' + y;
+  }
+
+  /**
+   * Daily summary as Telegram HTML.
+   * sites: { domain: { ms, visits, blocked } } for the day; events: that day's events.
+   */
+  function dailyReport(day, sites, events, opts) {
+    opts = opts || {};
+    const list = Object.entries(sites || {}).map(([domain, r]) => ({ domain, ms: r.ms || 0, visits: r.visits || 0, blocked: r.blocked || 0 }));
+    const total = list.reduce((a, r) => a + r.ms, 0);
+    const visits = list.reduce((a, r) => a + r.visits, 0);
+    const blocked = list.reduce((a, r) => a + r.blocked, 0);
+    const count = (t) => events.filter((e) => e.type === t).length;
+    const lines = [];
+    lines.push('📊 <b>Browser Limit — ' + (opts.partial ? 'tạm tính ' : 'báo cáo ') + escapeHtml(formatDay(day)) + '</b>');
+    if (opts.device) lines.push('💻 ' + escapeHtml(opts.device));
+    lines.push('');
+    if (opts.historyOff) {
+      lines.push('⚠️ Đang <b>tắt</b> ghi lịch sử nên không có số liệu thời gian.');
+    } else if (!list.length) {
+      lines.push('Không có hoạt động nào được ghi nhận.');
+    } else {
+      lines.push('⏱ Tổng thời gian: <b>' + escapeHtml(formatDuration(total)) + '</b>');
+      lines.push('🌐 ' + list.filter((r) => r.ms > 0 || r.visits > 0).length + ' trang · ' + visits + ' lượt truy cập');
+      const top = list.filter((r) => r.ms > 0).sort((a, b) => b.ms - a.ms).slice(0, opts.top || 8);
+      if (top.length) {
+        lines.push('');
+        lines.push('<b>Dùng nhiều nhất</b>');
+        top.forEach((r, i) => {
+          const pct = total ? Math.round((r.ms / total) * 100) : 0;
+          lines.push(i + 1 + '. ' + escapeHtml(r.domain) + ' — ' + escapeHtml(formatDuration(r.ms)) + ' (' + pct + '%)');
+        });
+      }
+    }
+    const unlocks = events.filter((e) => e.type === 'unlock');
+    const wrong = count('wrong_password') + count('wrong_code');
+    const lockouts = count('lockout');
+    const changes = events.filter((e) => ['allowlist_add', 'blocklist_remove', 'settings_saved', 'password_changed', 'history_cleared', 'totp_disabled', 'admin_unlock', 'telegram_changed'].includes(e.type));
+    lines.push('');
+    lines.push('<b>Kiểm soát</b>');
+    const topBlocked = list.filter((r) => r.blocked > 0).sort((a, b) => b.blocked - a.blocked).slice(0, 3);
+    lines.push('🚫 Bị chặn: <b>' + blocked + '</b> lần' + (topBlocked.length ? ' (' + topBlocked.map((r) => escapeHtml(r.domain) + ' ' + r.blocked).join(', ') + ')' : ''));
+    lines.push('🔓 Mở khoá: <b>' + unlocks.length + '</b> lần' + (unlocks.length ? ' (' + unlocks.slice(0, 5).map((e) => escapeHtml(e.domain) + ' ' + escapeHtml(e.detail)).join(', ') + (unlocks.length > 5 ? ', …' : '') + ')' : ''));
+    lines.push((wrong || lockouts ? '⚠️' : '✅') + ' Nhập sai mật khẩu/mã: <b>' + wrong + '</b>' + (lockouts ? ' · bị khoá nhập ' + lockouts + ' lần' : ''));
+    if (changes.length) lines.push('⚙️ Thay đổi cài đặt/danh sách: <b>' + changes.length + '</b>');
+    return lines.join('\n');
+  }
+
   const BL = {
+    authError,
+    escapeHtml,
+    validTelegramToken,
+    validTelegramChat,
+    formatDuration,
+    formatDay,
+    dailyReport,
+    base32Encode,
+    base32Decode,
+    randomBase32,
+    hotp,
+    totpStep,
+    verifyTotp,
+    otpauthUri,
+    backupCodes,
+    normalizeBackupCode,
+    sha256Hex,
     baseDomain,
     parseTime,
     scheduleWindows,

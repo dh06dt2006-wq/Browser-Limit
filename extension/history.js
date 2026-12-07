@@ -3,7 +3,7 @@
   const ext = globalThis.browser || globalThis.chrome;
   const $ = (id) => document.getElementById(id);
 
-  let password = '';
+  let token = ''; // login session (the password is not kept)
   let data = null; // { days, events, settings }
   let range = 7;
 
@@ -25,9 +25,19 @@
     settings_saved: 'Lưu cài đặt',
     password_changed: 'Đổi mật khẩu',
     history_cleared: 'Xoá lịch sử',
+    wrong_code: 'Sai mã xác thực 2 lớp',
+    backup_code_used: 'Dùng mã dự phòng 2 lớp',
+    backup_codes_renewed: 'Tạo mã dự phòng mới',
+    totp_enabled: 'Bật xác thực 2 lớp',
+    totp_disabled: 'Tắt xác thực 2 lớp',
+    telegram_changed: 'Đổi/tắt báo cáo Telegram',
   };
   const CONTEXT_LABELS = { admin: 'Trang quản lý extension', settings: 'Cài đặt', history: 'Lịch sử' };
-  const CHANGE_EVENTS = ['allowlist_add', 'blocklist_remove', 'settings_saved', 'password_changed', 'history_cleared', 'admin_unlock'];
+  const CHANGE_EVENTS = [
+    'allowlist_add', 'blocklist_remove', 'settings_saved', 'password_changed', 'history_cleared', 'admin_unlock',
+    'totp_enabled', 'totp_disabled', 'backup_code_used', 'backup_codes_renewed', 'telegram_changed',
+  ];
+  const BAD_EVENTS = ['wrong_password', 'wrong_code', 'lockout'];
 
   /* ------------------------------------------------------------ helpers */
 
@@ -231,7 +241,7 @@
     const list = events
       .filter((e) => {
         if (!f) return true;
-        if (f === 'wrong_password') return e.type === 'wrong_password' || e.type === 'lockout';
+        if (f === 'wrong_password') return BAD_EVENTS.includes(e.type);
         if (f === 'changes') return CHANGE_EVENTS.includes(e.type);
         return e.type === f;
       })
@@ -241,7 +251,7 @@
     for (const e of list.slice(0, 500)) {
       const tr = document.createElement('tr');
       cell(tr, new Date(e.t).toLocaleString('vi-VN'), 'mono');
-      const bad = e.type === 'wrong_password' || e.type === 'lockout';
+      const bad = BAD_EVENTS.includes(e.type);
       cell(tr, (bad ? '⚠️ ' : '') + (EVENT_LABELS[e.type] || e.type), bad ? 'ev-bad' : '');
       cell(tr, CONTEXT_LABELS[e.domain] || e.domain || '—', 'domain');
       cell(tr, e.detail || '');
@@ -289,7 +299,8 @@
 
   async function loadDetail() {
     if (!detailDomain) return;
-    const res = await ext.runtime.sendMessage({ type: 'getVisits', password, domain: detailDomain, days: rangeDays() });
+    const res = await ext.runtime.sendMessage({ type: 'getVisits', token, domain: detailDomain, days: rangeDays() });
+    if (handleExpired(res)) return;
     if (!res || !res.ok) {
       $('dSummary').textContent = errorText(res);
       return;
@@ -355,13 +366,22 @@
 
   function errorText(res) {
     if (!res) return 'Có lỗi xảy ra.';
-    if (res.error === 'wrong_password') return 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
     if (res.error === 'locked_out') return 'Nhập sai quá nhiều lần. Thử lại lúc ' + new Date(res.until).toLocaleTimeString() + '.';
-    return 'Có lỗi xảy ra (' + res.error + ').';
+    return BL.authError(res);
   }
 
-  async function fetchData(pw) {
-    const res = await ext.runtime.sendMessage({ type: 'getHistory', password: pw });
+  /** Session ran out (or the password changed): hide the data and ask again. */
+  function handleExpired(res) {
+    if (!res || res.error !== 'session_expired') return false;
+    token = '';
+    $('content').classList.add('hidden');
+    $('login').classList.remove('hidden');
+    $('loginErr').textContent = BL.authError(res);
+    return true;
+  }
+
+  async function fetchData(creds) {
+    const res = await ext.runtime.sendMessage(Object.assign({ type: 'getHistory' }, creds));
     if (!res || !res.ok) return res;
     data = res;
     return res;
@@ -369,14 +389,20 @@
 
   $('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pw = $('loginPw').value;
-    $('loginPw').value = '';
-    const res = await fetchData(pw);
+    const res = await fetchData({ password: $('loginPw').value, code: $('loginCode').value.trim() });
+    $('loginCode').value = '';
     if (!res || !res.ok) {
+      if (!(res && res.error === 'code_required')) $('loginPw').value = '';
       $('loginErr').textContent = errorText(res);
+      if (res && res.error === 'code_required') {
+        $('loginCodeBox').classList.remove('hidden');
+        $('loginCode').focus();
+      }
       return;
     }
-    password = pw;
+    $('loginPw').value = '';
+    $('loginErr').textContent = '';
+    token = res.token;
     $('login').classList.add('hidden');
     $('content').classList.remove('hidden');
     render();
@@ -404,24 +430,30 @@
 
   $('clear').addEventListener('click', async () => {
     if (!confirm('Xoá toàn bộ lịch sử sử dụng và nhật ký? Không thể hoàn tác.')) return;
-    const res = await ext.runtime.sendMessage({ type: 'clearHistory', password });
+    const res = await ext.runtime.sendMessage({ type: 'clearHistory', token });
+    if (handleExpired(res)) return;
     if (!res || !res.ok) {
       alert(errorText(res));
       return;
     }
-    await fetchData(password);
+    await fetchData({ token });
     render();
     loadDetail();
   });
 
   // Live refresh while the page is open (without re-asking the password).
   setInterval(async () => {
-    if (!password || document.visibilityState !== 'visible') return;
-    const res = await fetchData(password);
+    if (!token || document.visibilityState !== 'visible') return;
+    const res = await fetchData({ token });
     if (res && res.ok) return render();
-    // Password changed or locked out: stop polling and ask again.
-    password = '';
-    $('content').classList.add('hidden');
-    $('login').classList.remove('hidden');
+    if (!handleExpired(res)) {
+      token = '';
+      $('content').classList.add('hidden');
+      $('login').classList.remove('hidden');
+    }
   }, 60000);
+
+  ext.runtime.sendMessage({ type: 'popupState' }).then((st) => {
+    $('loginCodeBox').classList.toggle('hidden', !(st && st.totp));
+  });
 })();

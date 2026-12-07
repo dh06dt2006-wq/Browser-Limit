@@ -99,6 +99,7 @@
     }
     if (info.lockedOutUntil) return startLockoutClock(info.lockedOutUntil);
     show('form');
+    $('codeBox').classList.toggle('hidden', !info.totp);
     renderPresets();
     renderAllowBox();
   }
@@ -122,14 +123,16 @@
 
   function showError(res) {
     const err = res ? res.error : 'internal';
-    if (err === 'wrong_password') {
-      $('error').textContent = 'Sai mật khẩu. Còn ' + res.attemptsLeft + ' lần thử.';
-    } else if (err === 'locked_out') {
+    if (err === 'locked_out') {
       startLockoutClock(res.until);
     } else if (err === 'daily_limit') {
       show('limitReached');
     } else {
-      $('error').textContent = 'Có lỗi xảy ra (' + err + ').';
+      $('error').textContent = BL.authError(res);
+      if (err === 'code_required') {
+        $('codeBox').classList.remove('hidden');
+        $('code').focus();
+      }
     }
   }
 
@@ -148,9 +151,11 @@
       url: targetUrl,
       scope: $('scopeBox').classList.contains('hidden') ? 'domain' : scopeInput.value,
       password: $('password').value,
+      code: $('code').value.trim(),
     });
     $('allowBtn').disabled = false;
     $('password').value = '';
+    $('code').value = '';
     if (res && res.ok) {
       location.replace(res.url);
       return;
@@ -168,11 +173,13 @@
       type: 'unlock',
       domain,
       password: $('password').value,
+      code: $('code').value.trim(),
       minutes,
       url: targetUrl,
     });
     $('unlockBtn').disabled = false;
-    $('password').value = '';
+    if (!(res && res.error === 'code_required')) $('password').value = '';
+    $('code').value = '';
     if (res && res.ok) {
       location.replace(res.url);
       return;

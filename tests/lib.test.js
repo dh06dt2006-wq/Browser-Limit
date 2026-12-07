@@ -136,3 +136,76 @@ test('baseDomain', () => {
   assert.equal(BL.baseDomain('127.0.0.1'), '127.0.0.1');
   assert.equal(BL.baseDomain('localhost'), 'localhost');
 });
+
+/* ------------------------------------------------------------------ TOTP */
+test('base32 round trip', () => {
+  const bytes = new TextEncoder().encode('12345678901234567890');
+  const b32 = BL.base32Encode(bytes);
+  assert.equal(b32, 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ');
+  assert.deepEqual(Array.from(BL.base32Decode(b32.toLowerCase())), Array.from(bytes));
+  assert.equal(BL.randomBase32(20).length, 32);
+});
+
+test('TOTP matches RFC 6238 test vectors (SHA-1, last 6 digits)', async () => {
+  const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  const vectors = [
+    [59, '287082'],
+    [1111111109, '081804'],
+    [1111111111, '050471'],
+    [1234567890, '005924'],
+    [2000000000, '279037'],
+    [20000000000, '353130'],
+  ];
+  for (const [t, code] of vectors) {
+    assert.equal(await BL.hotp(secret, BL.totpStep(t * 1000), 6), code, 't=' + t);
+  }
+});
+
+test('verifyTotp allows ±1 step and refuses replays', async () => {
+  const secret = BL.randomBase32(20);
+  const now = Date.now();
+  const step = BL.totpStep(now);
+  const code = await BL.hotp(secret, step, 6);
+  assert.equal(await BL.verifyTotp(secret, code, now, null), step);
+  assert.equal(await BL.verifyTotp(secret, await BL.hotp(secret, step - 1, 6), now, null), step - 1);
+  assert.equal(await BL.verifyTotp(secret, await BL.hotp(secret, step - 3, 6), now, null), -1);
+  assert.equal(await BL.verifyTotp(secret, code, now, step), -1, 'same step cannot be reused');
+  assert.equal(await BL.verifyTotp(secret, 'abc', now, null), -1);
+});
+
+test('backup codes and otpauth uri', () => {
+  const codes = BL.backupCodes(8);
+  assert.equal(new Set(codes).size, 8);
+  assert.match(codes[0], /^[a-z2-9]{4}-[a-z2-9]{4}$/);
+  assert.equal(BL.normalizeBackupCode(' K7M2-9XQA '), 'k7m29xqa');
+  assert.equal(
+    BL.otpauthUri('ABC', 'Máy của Minh', 'Browser Limit'),
+    'otpauth://totp/Browser%20Limit:M%C3%A1y%20c%E1%BB%A7a%20Minh?secret=ABC&issuer=Browser%20Limit&algorithm=SHA1&digits=6&period=30'
+  );
+});
+
+test('telegram validators', () => {
+  assert.equal(BL.validTelegramToken('123456789:AAHfakeTokenFakeTokenFakeTokenFake1'), true);
+  assert.equal(BL.validTelegramToken('123:abc'), false);
+  assert.equal(BL.validTelegramChat('987654321'), true);
+  assert.equal(BL.validTelegramChat('-1001234567890'), true);
+  assert.equal(BL.validTelegramChat('@my_channel'), true);
+  assert.equal(BL.validTelegramChat('hello'), false);
+});
+
+test('dailyReport escapes HTML and summarises the day', () => {
+  const text = BL.dailyReport(
+    '2026-12-07',
+    { 'youtube.com': { ms: 5400000, visits: 4, blocked: 3 }, 'x<y>.com': { ms: 10000, visits: 1, blocked: 0 } },
+    [{ type: 'unlock', domain: 'youtube.com', detail: '15 phút' }, { type: 'wrong_password' }, { type: 'lockout' }],
+    { device: 'A & B' }
+  );
+  assert.match(text, /1 giờ 30 phút/);
+  assert.match(text, /x&lt;y&gt;\.com — &lt; 1 phút/);
+  assert.match(text, /A &amp; B/);
+  assert.match(text, /Bị chặn: <b>3<\/b>/);
+  assert.match(text, /Mở khoá: <b>1<\/b>/);
+  assert.match(text, /bị khoá nhập 1 lần/);
+  assert.doesNotMatch(text.replace(/<\/?b>/g, ''), /<(?!\/?b>)/);
+  assert.match(BL.dailyReport('2026-12-07', {}, [], {}), /Không có hoạt động/);
+});
