@@ -140,6 +140,7 @@
       b.addEventListener('click', () => {
         range = r.days;
         render();
+        loadDetail();
       });
       box.appendChild(b);
     }
@@ -201,7 +202,14 @@
     const max = Math.max(1, ...list.map((s) => s.ms));
     for (const s of list) {
       const tr = document.createElement('tr');
-      cell(tr, s.domain, 'domain');
+      if (s.domain === detailDomain) tr.className = 'selected';
+      const tdName = cell(tr, '', 'domain');
+      const btn = document.createElement('button');
+      btn.className = 'link';
+      btn.textContent = s.domain;
+      btn.title = 'Xem các URL đã truy cập';
+      btn.addEventListener('click', () => openDetail(s.domain));
+      tdName.appendChild(btn);
       const td = cell(tr, s.ms ? fmtDuration(s.ms) : '—', 'mono');
       td.style.width = '40%';
       if (s.ms) {
@@ -257,6 +265,91 @@
     renderSites(sites);
     renderEvents(events);
   }
+
+  /* ------------------------------------------------------------ per-URL detail */
+
+  let detailDomain = '';
+  let detailVisits = [];
+
+  function rangeDays() {
+    return range || (data && data.settings.historyDays) || 30;
+  }
+
+  async function openDetail(domain) {
+    detailDomain = domain;
+    $('detail').classList.remove('hidden');
+    $('dDomain').textContent = domain;
+    $('dSearch').value = '';
+    $('dSummary').textContent = 'Đang tải…';
+    $('dRows').textContent = '';
+    render();
+    $('detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    await loadDetail();
+  }
+
+  async function loadDetail() {
+    if (!detailDomain) return;
+    const res = await ext.runtime.sendMessage({ type: 'getVisits', password, domain: detailDomain, days: rangeDays() });
+    if (!res || !res.ok) {
+      $('dSummary').textContent = errorText(res);
+      return;
+    }
+    detailVisits = res.visits;
+    const note = res.enabled ? '' : ' Đang tắt ghi URL (bật lại trong Cài đặt → Lịch sử).';
+    const more = res.total > res.visits.length ? ' (hiện ' + res.visits.length + ' lượt mới nhất)' : '';
+    $('dSummary').textContent =
+      res.total + ' lượt truy cập trong ' + (range === 1 ? 'hôm nay' : rangeDays() + ' ngày gần nhất') + more + '.' + note;
+    renderDetail();
+  }
+
+  function renderDetail() {
+    const q = $('dSearch').value.trim().toLowerCase();
+    const list = q
+      ? detailVisits.filter((v) => v.url.toLowerCase().includes(q) || (v.title || '').toLowerCase().includes(q))
+      : detailVisits;
+    const tbody = $('dRows');
+    tbody.textContent = '';
+    $('dEmpty').textContent = list.length ? '' : q ? 'Không có URL nào khớp.' : 'Chưa có URL nào được ghi trong khoảng này.';
+    for (const v of list.slice(0, 1000)) {
+      const tr = document.createElement('tr');
+      cell(tr, new Date(v.t).toLocaleString('vi-VN'), 'mono');
+      const td = cell(tr, '');
+      const title = document.createElement('div');
+      title.className = 'visit-title';
+      title.textContent = v.title || v.url.replace(/^https?:\/\//, '');
+      if (v.blocked || v.reload) {
+        const tag = document.createElement('span');
+        tag.className = 'tag' + (v.blocked ? ' blocked' : '');
+        tag.textContent = v.blocked ? 'Bị chặn' : 'Tải lại';
+        tag.style.marginLeft = '6px';
+        title.appendChild(tag);
+      }
+      const a = document.createElement('a');
+      a.className = 'visit-url';
+      a.href = v.url;
+      a.target = '_blank';
+      a.rel = 'noreferrer noopener';
+      a.textContent = v.url;
+      td.append(title, a);
+      cell(tr, v.ms >= 60000 ? fmtDuration(v.ms) : v.ms >= 1000 ? Math.round(v.ms / 1000) + ' giây' : '—', 'num');
+      tbody.appendChild(tr);
+    }
+  }
+
+  $('dSearch').addEventListener('input', renderDetail);
+  $('dClose').addEventListener('click', () => {
+    detailDomain = '';
+    detailVisits = [];
+    $('detail').classList.add('hidden');
+    render();
+  });
+  $('dExport').addEventListener('click', () => {
+    const rows = [['Thời điểm', 'Tên miền', 'URL', 'Tiêu đề', 'Số giây ở lại', 'Ghi chú']];
+    for (const v of detailVisits) {
+      rows.push([new Date(v.t).toISOString(), v.domain, v.url, v.title || '', Math.round((v.ms || 0) / 1000), v.blocked ? 'Bị chặn' : v.reload ? 'Tải lại' : '']);
+    }
+    download('browser-limit-' + detailDomain + '.csv', rows);
+  });
 
   /* ------------------------------------------------------------ actions */
 
@@ -318,6 +411,7 @@
     }
     await fetchData(password);
     render();
+    loadDetail();
   });
 
   // Live refresh while the page is open (without re-asking the password).

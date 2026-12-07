@@ -33,6 +33,9 @@ function createEnv() {
         set: async (obj) => {
           Object.assign(store, structuredClone(obj));
         },
+        remove: async (keys) => {
+          for (const k of [].concat(keys)) delete store[k];
+        },
       },
     },
     alarms: {
@@ -447,10 +450,8 @@ test('history: time, visits, blocked attempts and events are recorded', async ()
   await env.send({ type: 'heartbeat', url: 'https://example.com/', ms: 999999 }, tabSender(1)); // capped at 60s
   await env.send({ type: 'heartbeat', url: 'chrome://newtab/', ms: 5000 }, tabSender(1)); // ignored
 
-  env.tabs.set(2, 'https://wiki.org/');
-  env.listeners.committed({ tabId: 2, frameId: 0, url: 'https://en.wiki.org/a', transitionType: 'link' });
-  env.listeners.committed({ tabId: 2, frameId: 0, url: 'https://en.wiki.org/a', transitionType: 'reload' });
-  env.listeners.committed({ tabId: 2, frameId: 1, url: 'https://ads.test/', transitionType: 'link' });
+  await env.send({ type: 'pageview', url: 'https://en.wiki.org/a', title: 'A', visitId: 'v1' }, tabSender(2));
+  await env.send({ type: 'pageview', url: 'https://en.wiki.org/a', title: 'A', visitId: 'v2', reload: true }, tabSender(2));
 
   env.tabs.set(3, 'https://facebook.com/');
   env.listeners.beforeNav({ tabId: 3, frameId: 0, url: 'https://facebook.com/' });
@@ -466,8 +467,7 @@ test('history: time, visits, blocked attempts and events are recorded', async ()
   const today = h.days[Object.keys(h.days)[0]];
   assert.equal(today['youtube.com'].ms, 25000, 'subdomains merged');
   assert.equal(today['example.com'].ms, 60000);
-  assert.equal(today['wiki.org'].visits, 1, 'reloads and frames not counted');
-  assert.equal(today['ads.test'], undefined);
+  assert.equal(today['wiki.org'].visits, 1, 'reloads not counted');
   assert.equal(today['facebook.com'].blocked, 1);
   assert.equal(today['facebook.com'].visits || 0, 0, 'blocked navigations are not visits');
   const types = h.events.map((e) => e.type);
@@ -525,4 +525,63 @@ test('history: old days are pruned by retention', async () => {
   const h = await env.send({ type: 'getHistory', password: 'pass1234' });
   assert.equal(h.days['2000-01-01'], undefined);
   assert.equal(h.events.some((e) => e.domain === 'old.com'), false);
+});
+
+test('history: every URL is logged per visit, with time spent and blocked attempts', async () => {
+  const env = createEnv();
+  await configured(env, [{ domain: 'facebook.com' }]);
+  await env.send({ type: 'pageview', url: 'https://www.youtube.com/watch?v=AAA#t=10', title: '', visitId: 'a' }, tabSender(1));
+  await env.send({ type: 'heartbeat', url: 'https://www.youtube.com/watch?v=AAA', ms: 15000, visitId: 'a', title: 'Video A - YouTube' }, tabSender(1));
+  await env.send({ type: 'pageview', url: 'https://www.youtube.com/watch?v=BBB', title: 'Video B', visitId: 'b' }, tabSender(1));
+  await env.send({ type: 'heartbeat', url: 'https://www.youtube.com/watch?v=BBB', ms: 5000, visitId: 'b' }, tabSender(1));
+  await env.send({ type: 'pageview', url: 'https://example.com/', title: 'Ex', visitId: 'c' }, tabSender(1));
+  await env.send({ type: 'pageview', url: 'chrome://settings', visitId: 'd' }, tabSender(1));
+  env.tabs.set(3, 'https://facebook.com/x');
+  env.listeners.beforeNav({ tabId: 3, frameId: 0, url: 'https://facebook.com/x' });
+  await settle();
+  await settle();
+
+  assert.equal((await env.send({ type: 'getVisits', password: 'bad', domain: 'youtube.com' })).error, 'wrong_password');
+  const yt = await env.send({ type: 'getVisits', password: 'pass1234', domain: 'youtube.com', days: 7 });
+  assert.equal(yt.ok, true);
+  assert.deepEqual(yt.visits.map((v) => v.url), ['https://www.youtube.com/watch?v=BBB', 'https://www.youtube.com/watch?v=AAA']);
+  const a = yt.visits[1];
+  assert.equal(a.ms, 15000);
+  assert.equal(a.title, 'Video A - YouTube', 'title filled in from heartbeat');
+  assert.equal(yt.visits[0].ms, 5000);
+
+  const fb = await env.send({ type: 'getVisits', password: 'pass1234', domain: 'facebook.com' });
+  assert.equal(fb.visits.length, 1);
+  assert.equal(fb.visits[0].blocked, true);
+  assert.equal(fb.visits[0].url, 'https://facebook.com/x');
+
+  const all = await env.send({ type: 'getVisits', password: 'pass1234', domain: '' });
+  assert.equal(all.total, 4);
+});
+
+test('history: URL logging can be switched off and is wiped with the history', async () => {
+  const env = createEnv();
+  await configured(env);
+  await env.send({ type: 'pageview', url: 'https://a.com/1', visitId: 'x' }, tabSender(1));
+  assert.equal((await env.send({ type: 'getVisits', password: 'pass1234', domain: 'a.com' })).total, 1);
+  await env.send({ type: 'clearHistory', password: 'pass1234' });
+  assert.equal((await env.send({ type: 'getVisits', password: 'pass1234', domain: 'a.com' })).total, 0);
+
+  await env.send({ type: 'saveSettings', password: 'pass1234', settings: { sites: [], historyUrls: false } });
+  await env.send({ type: 'pageview', url: 'https://a.com/2', visitId: 'y' }, tabSender(1));
+  const res = await env.send({ type: 'getVisits', password: 'pass1234', domain: 'a.com' });
+  assert.equal(res.total, 0);
+  assert.equal(res.enabled, false);
+  // Per-domain totals are still kept.
+  const h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  assert.equal(Object.values(h.days)[0]['a.com'].visits, 1);
+});
+
+test('history: visit titles can be updated after the page view', async () => {
+  const env = createEnv();
+  await configured(env);
+  await env.send({ type: 'pageview', url: 'https://spa.com/a', title: '', visitId: 'q' }, tabSender(1));
+  await env.send({ type: 'visitTitle', visitId: 'q', title: '  Real   title ' }, tabSender(1));
+  const r = await env.send({ type: 'getVisits', password: 'pass1234', domain: 'spa.com' });
+  assert.equal(r.visits[0].title, 'Real title');
 });

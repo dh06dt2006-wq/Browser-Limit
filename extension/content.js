@@ -120,6 +120,54 @@
   const BEAT_MS = 15000;
   let activeSince = 0;
 
+  // One "visit" per page load and per in-page URL change (single-page apps like YouTube).
+  let visitId = '';
+  let visitUrl = '';
+  let visitTitle = '';
+  let staleTitle = ''; // previous visit's title: an SPA may not have updated it yet
+
+  function pageUrl() {
+    return location.href.split('#')[0];
+  }
+
+  function startVisit(reload, inPage) {
+    staleTitle = inPage ? visitTitle : '';
+    visitId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    visitUrl = pageUrl();
+    visitTitle = inPage && document.title === staleTitle ? '' : document.title;
+    send({ type: 'pageview', url: visitUrl, title: visitTitle, visitId, reload: !!reload });
+  }
+
+  function checkUrlChange() {
+    if (!visitId) return;
+    if (pageUrl() !== visitUrl) {
+      flush(); // time so far belongs to the previous URL
+      startVisit(false, true);
+      return;
+    }
+    const t = document.title;
+    if (t && t !== visitTitle && t !== staleTitle) {
+      visitTitle = t;
+      send({ type: 'visitTitle', visitId, title: t });
+    }
+  }
+
+  function firstVisit() {
+    let reload = false;
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      reload = !!nav && nav.type === 'reload';
+    } catch (e) {
+      /* old browser */
+    }
+    startVisit(reload);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', firstVisit, { once: true });
+  else firstVisit();
+  setInterval(checkUrlChange, 1000);
+  window.addEventListener('popstate', checkUrlChange);
+
   function isActive() {
     return document.visibilityState === 'visible' && document.hasFocus();
   }
@@ -129,7 +177,7 @@
     const now = Date.now();
     const ms = Math.min(now - activeSince, 60000);
     activeSince = isActive() ? now : 0;
-    if (ms >= 1000) send({ type: 'heartbeat', url: location.href, ms });
+    if (ms >= 1000) send({ type: 'heartbeat', url: visitUrl || pageUrl(), ms, visitId, title: visitTitle });
   }
 
   function onActivity() {
@@ -161,7 +209,9 @@
 
   // Back/forward cache restores pages without a new navigation.
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted) refresh();
+    if (!e.persisted) return;
+    refresh();
+    startVisit(false); // came back via the back/forward cache
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh();

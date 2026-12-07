@@ -37,6 +37,15 @@
     .scroll { max-height: 420px; overflow: auto; }
     select { font: inherit; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
     .ev-bad { color: var(--danger); font-weight: 600; }
+    .link { all: unset; cursor: pointer; font-weight: 600; color: var(--accent); word-break: break-all; }
+    .link:hover, .link:focus-visible { text-decoration: underline; }
+    tr.selected td { background: var(--chip); }
+    .visit-title { font-weight: 600; word-break: break-word; }
+    .visit-url { display: block; font-size: 12px; color: var(--muted); word-break: break-all; text-decoration: none; }
+    .visit-url:hover { text-decoration: underline; }
+    .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+    .tag.blocked { color: var(--danger); border-color: var(--danger); }
+    input[type="search"] { padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }
   </style>
 </head>
 <body>
@@ -85,6 +94,7 @@
 
       <section class="card">
         <h2>Các trang đã dùng</h2>
+        <p class="muted" style="margin-top:-4px">Bấm vào tên miền để xem từng URL đã truy cập.</p>
         <div class="scroll">
           <table>
             <thead><tr><th>Trang web</th><th>Thời gian</th><th class="num">Lượt truy cập</th><th class="num">Bị chặn</th></tr></thead>
@@ -92,6 +102,25 @@
           </table>
         </div>
         <p class="muted" id="noSites">Chưa có dữ liệu trong khoảng này.</p>
+      </section>
+
+      <section class="card hidden" id="detail">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">Chi tiết: <span id="dDomain"></span></h2>
+          <button class="secondary small" id="dClose">Đóng</button>
+        </div>
+        <p class="muted" id="dSummary" style="margin:6px 0 10px"></p>
+        <div class="row">
+          <input type="search" id="dSearch" class="grow" placeholder="Tìm trong URL hoặc tiêu đề…">
+          <button class="secondary small" id="dExport">Xuất CSV</button>
+        </div>
+        <div class="scroll" style="margin-top:8px">
+          <table>
+            <thead><tr><th style="width:150px">Thời điểm</th><th>Trang</th><th class="num" style="width:90px">Ở lại</th></tr></thead>
+            <tbody id="dRows"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="dEmpty"></p>
       </section>
 
       <section class="card">

@@ -31,6 +31,7 @@ const DEFAULT_CONFIG = {
   historyEnabled: true, // record time spent, visits and events
   historyDays: 30, // retention
   historyIncognito: true, // also record incognito/private windows
+  historyUrls: true, // keep every visited URL (not just per-domain totals)
 };
 
 const DEFAULT_STATE = {
@@ -223,9 +224,15 @@ async function enforceTab(tabId, url, ctx) {
   const st = statusFor(config, state, url, Date.now());
   if (st.blocked) {
     if (firstBlock(tabId, url)) {
-      tabIncognito(tabId).then((incognito) =>
-        updateHistory((h) => bumpSite(h, st.domain, 'blocked', 1), { incognito })
-      );
+      tabIncognito(tabId).then((incognito) => {
+        updateHistory((h) => bumpSite(h, st.domain, 'blocked', 1), { incognito });
+        const clean = cleanUrl(url);
+        if (clean) {
+          updateVisits(BL.dayKey(Date.now()), (list) => {
+            list.push({ id: '', t: Date.now(), url: clean, title: '', domain: st.domain, ms: 0, blocked: true });
+          }, { incognito });
+        }
+      });
     }
     try {
       await ext.tabs.update(tabId, { url: blockedPageUrl(url, st.domain) });
@@ -258,6 +265,7 @@ function tick() {
     cleanupExpired(state, Date.now());
     await saveState(state); // also persists a day rollover
     scheduleExpiries(state, config);
+    pruneVisits(config, false).catch(() => {});
   }).then(enforceAll);
 }
 
@@ -333,6 +341,63 @@ async function tabIncognito(tabId) {
   }
 }
 
+/* ---- per-visit URL log: storage.local['visits:YYYY-MM-DD'] = [{ id, t, url, title, domain, ms, reload?, blocked? }] ---- */
+
+const VISITS_PREFIX = 'visits:';
+const MAX_VISITS_PER_DAY = 5000;
+
+function cleanUrl(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    u.hash = '';
+    return u.href.slice(0, 2000);
+  } catch (e) {
+    return '';
+  }
+}
+
+function clip(text, n) {
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, n);
+}
+
+/** Apply `fn(list)` to one day's visit list, if URL logging is on for this window. */
+function updateVisits(day, fn, opts) {
+  return historyExclusive(async () => {
+    const { config } = await load();
+    if (!config.historyEnabled || !config.historyUrls || !isConfigured(config)) return;
+    if (opts && opts.incognito && !config.historyIncognito) return;
+    const key = VISITS_PREFIX + day;
+    const data = await ext.storage.local.get([key]);
+    const list = Array.isArray(data[key]) ? data[key] : [];
+    if (fn(list) === false) return;
+    if (list.length > MAX_VISITS_PER_DAY) list.splice(0, list.length - MAX_VISITS_PER_DAY);
+    await ext.storage.local.set({ [key]: list });
+  });
+}
+
+/** Day keys for the last `n` days, newest first. */
+function lastDayKeys(n, now) {
+  const out = [];
+  const d = new Date(BL.startOfDay(now));
+  for (let i = 0; i < n; i++) {
+    out.push(BL.dayKey(d));
+    d.setDate(d.getDate() - 1);
+  }
+  return out;
+}
+
+/** Drop visit lists older than the retention window (checks ~400 days back, no key listing needed). */
+let lastVisitPrune = '';
+async function pruneVisits(config, force) {
+  const today = BL.dayKey(Date.now());
+  if (!force && lastVisitPrune === today) return;
+  lastVisitPrune = today;
+  const keep = force ? 0 : config.historyDays;
+  const stale = lastDayKeys(keep + 400, Date.now()).slice(keep).map((d) => VISITS_PREFIX + d);
+  await ext.storage.local.remove(stale);
+}
+
 // The same blocked navigation can be reported by several events; count it once.
 const recentBlocks = new Map();
 function firstBlock(tabId, url) {
@@ -399,6 +464,7 @@ function publicSettings(config, state, now) {
     historyEnabled: config.historyEnabled,
     historyDays: config.historyDays,
     historyIncognito: config.historyIncognito,
+    historyUrls: config.historyUrls,
     guardManagement: config.guardManagement,
     adminMinutes: config.adminMinutes,
     maxAttempts: config.maxAttempts,
@@ -457,6 +523,7 @@ function sanitizeSettings(input, current) {
     historyEnabled: input.historyEnabled !== false,
     historyDays: BL.clampInt(input.historyDays, 1, 365, current.historyDays),
     historyIncognito: input.historyIncognito !== false,
+    historyUrls: input.historyUrls !== false,
     guardManagement: input.guardManagement !== false,
     adminMinutes: BL.clampInt(input.adminMinutes, 1, 60, current.adminMinutes),
     maxAttempts: BL.clampInt(input.maxAttempts, 1, 50, current.maxAttempts),
@@ -755,8 +822,81 @@ const handlers = {
     // Blocked pages never run the content script, but be safe: don't count them.
     const { config, state } = await load();
     if (statusFor(config, state, msg.url, Date.now()).blocked) return { ok: true };
-    await updateHistory((h) => bumpSite(h, domain, 'ms', ms), { incognito: !!sender.tab.incognito });
+    const opts = { incognito: !!sender.tab.incognito };
+    await updateHistory((h) => bumpSite(h, domain, 'ms', ms), opts);
+    if (msg.visitId) {
+      const id = String(msg.visitId).slice(0, 40);
+      const title = clip(msg.title, 200);
+      await updateVisits(BL.dayKey(Date.now()), (list) => {
+        for (let i = list.length - 1; i >= 0; i--) {
+          if (list[i].id === id) {
+            list[i].ms = (list[i].ms || 0) + ms;
+            if (title) list[i].title = title;
+            return true;
+          }
+        }
+        return false; // visit started on another day: nothing to update
+      }, opts);
+    }
     return { ok: true };
+  },
+
+  /** Content script: the page title of a visit became known or changed. */
+  async visitTitle(msg, sender) {
+    const id = String(msg.visitId || '').slice(0, 40);
+    const title = clip(msg.title, 200);
+    if (!id || !title || !sender.tab) return { ok: true };
+    await updateVisits(BL.dayKey(Date.now()), (list) => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].id === id) {
+          if (list[i].title === title) return false;
+          list[i].title = title;
+          return true;
+        }
+      }
+      return false;
+    }, { incognito: !!sender.tab.incognito });
+    return { ok: true };
+  },
+
+  /** Content script: a page (or an in-page URL change) was opened. */
+  async pageview(msg, sender) {
+    const url = cleanUrl(msg.url);
+    const domain = siteKey(url);
+    if (!domain || !sender.tab) return { ok: true };
+    const { config, state } = await load();
+    if (statusFor(config, state, url, Date.now()).blocked) return { ok: true };
+    const opts = { incognito: !!sender.tab.incognito };
+    if (!msg.reload) await updateHistory((h) => bumpSite(h, domain, 'visits', 1), opts);
+    const entry = { id: String(msg.visitId || '').slice(0, 40), t: Date.now(), url, title: clip(msg.title, 200), domain, ms: 0 };
+    if (msg.reload) entry.reload = true;
+    await updateVisits(BL.dayKey(Date.now()), (list) => {
+      list.push(entry);
+    }, opts);
+    return { ok: true };
+  },
+
+  /** History page: every recorded visit of one domain within the last `days` days. */
+  async getVisits(msg) {
+    const check = await exclusive(async () => {
+      const { config, state } = await load();
+      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      await saveState(state);
+      return res;
+    });
+    if (!check.ok) return check;
+    const { config } = await load();
+    const days = BL.clampInt(msg.days, 1, config.historyDays, config.historyDays);
+    const keys = lastDayKeys(days, Date.now()).map((d) => VISITS_PREFIX + d);
+    const data = await ext.storage.local.get(keys);
+    const domain = String(msg.domain || '');
+    const visits = [];
+    // Keys are newest day first and each list is in recording order: walk backwards for newest-first.
+    for (const k of keys) {
+      const list = data[k] || [];
+      for (let i = list.length - 1; i >= 0; i--) if (!domain || list[i].domain === domain) visits.push(list[i]);
+    }
+    return { ok: true, enabled: !!config.historyUrls, total: visits.length, visits: visits.slice(0, 3000) };
   },
 
   async getHistory(msg) {
@@ -786,7 +926,10 @@ const handlers = {
       return res;
     });
     if (!check.ok) return check;
-    await historyExclusive(() => ext.storage.local.set({ history: { days: {}, events: [] } }));
+    await historyExclusive(async () => {
+      await ext.storage.local.set({ history: { days: {}, events: [] } });
+      await pruneVisits(DEFAULT_CONFIG, true);
+    });
     logEvent('history_cleared');
     return { ok: true };
   },
@@ -810,15 +953,7 @@ ext.webNavigation.onBeforeNavigate.addListener((d) => {
 });
 
 ext.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId !== 0) return;
-  enforceTab(d.tabId, d.url);
-  const domain = siteKey(d.url);
-  if (domain && d.transitionType !== 'reload' && d.tabId >= 0) {
-    load().then(({ config, state }) => {
-      if (statusFor(config, state, d.url, Date.now()).blocked) return;
-      tabIncognito(d.tabId).then((incognito) => updateHistory((h) => bumpSite(h, domain, 'visits', 1), { incognito }));
-    });
-  }
+  if (d.frameId === 0) enforceTab(d.tabId, d.url);
 });
 
 ext.tabs.onUpdated.addListener((tabId, info) => {
