@@ -57,6 +57,7 @@ const DEFAULT_STATE = {
 };
 
 const TICK_ALARM = 'tick';
+const CLOCK_SLACK_MS = 5 * 60000;
 const EXPIRE_PREFIX = 'expire:';
 const SCHEDULE_ALARM = 'schedule';
 const ADMIN_ALARM = 'admin';
@@ -71,8 +72,192 @@ function exclusive(fn) {
   return run;
 }
 
+/* ---------------------------------------------------------------- integrity */
+/*
+ * Anyone with DevTools on one of our pages (or a content script context) can call
+ * chrome.storage.local.set() directly: wipe the password, add an unlock, reset the
+ * lockout... To catch that, every value we write under a protected key gets an HMAC
+ * in 'sig:<key>', and a copy goes to an IndexedDB backup in the extension's own
+ * origin (unreachable from web pages and content scripts). A value whose signature
+ * does not match is replaced by the last good copy and reported (history + Telegram).
+ * This raises the bar a lot; the OS policy (DevTools off for force-installed
+ * extensions, see policies/) closes it.
+ */
+const PROTECTED = ['config', 'state', 'telegram', 'history']; // history: so the log can't be wiped to hide tampering
+const SIG_PREFIX = 'sig:';
+const KEY_NAME = 'sig:key';
+
+const backup = (() => {
+  const mem = new Map();
+  let dbp = null;
+  function db() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (!dbp) {
+      dbp = new Promise((resolve) => {
+        const req = indexedDB.open('browser-limit-backup', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('kv');
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+    }
+    return dbp;
+  }
+  return {
+    async get(key) {
+      // Hand out copies: callers mutate what load() returns.
+      if (mem.has(key)) return JSON.parse(JSON.stringify(mem.get(key)));
+      const d = await db();
+      if (!d) return undefined;
+      return new Promise((resolve) => {
+        try {
+          const req = d.transaction('kv').objectStore('kv').get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(undefined);
+        } catch (e) {
+          resolve(undefined);
+        }
+      });
+    },
+    async put(key, value) {
+      mem.set(key, value);
+      const d = await db();
+      if (!d) return;
+      try {
+        d.transaction('kv', 'readwrite').objectStore('kv').put(value, key);
+      } catch (e) {}
+    },
+  };
+})();
+
+/** JSON with sorted keys: Chrome's storage hands objects back with keys reordered. */
+function canonical(value) {
+  if (value === undefined) return 'null';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map((v) => (v === undefined ? 'null' : canonical(v))).join(',') + ']';
+  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonical(value[k])).join(',') + '}';
+}
+
+let hmacKeyPromise = null;
+let keyB64 = ''; // written next to every signed value, so a wipe never loses it
+const verified = {}; // key -> canonical JSON known to be ours (skip re-hashing)
+
+async function importHmac(b64) {
+  keyB64 = b64;
+  const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+
+async function sign(key, json) {
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(json));
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The signing key; restores everything if storage was wiped. */
+function integrityKey() {
+  if (!hmacKeyPromise) {
+    hmacKeyPromise = (async () => {
+      const data = await ext.storage.local.get([KEY_NAME]);
+      let b64 = data[KEY_NAME];
+      const saved = await backup.get(KEY_NAME);
+      if (!b64 && saved) {
+        // Storage was cleared behind our back: put everything back.
+        b64 = saved;
+        const restore = { [KEY_NAME]: b64 };
+        const key = await importHmac(b64);
+        for (const k of PROTECTED) {
+          const v = await backup.get(k);
+          if (v === undefined) continue;
+          restore[k] = v;
+          restore[SIG_PREFIX + k] = await sign(key, canonical(v));
+          verified[k] = canonical(v);
+        }
+        await ext.storage.local.set(restore);
+        reportTamper('storage');
+        return key;
+      }
+      if (!b64) {
+        // First run (or upgrade from a version without signatures): trust what is there.
+        b64 = BL.randomSalt();
+        const key = await importHmac(b64);
+        const current = await ext.storage.local.get(PROTECTED);
+        const init = { [KEY_NAME]: b64 };
+        for (const k of PROTECTED) {
+          if (current[k] === undefined) continue;
+          init[SIG_PREFIX + k] = await sign(key, canonical(current[k]));
+          verified[k] = canonical(current[k]);
+          await backup.put(k, current[k]);
+        }
+        await ext.storage.local.set(init);
+        await backup.put(KEY_NAME, b64);
+        return key;
+      }
+      if (saved !== b64) await backup.put(KEY_NAME, b64);
+      return importHmac(b64);
+    })().catch((e) => {
+      hmacKeyPromise = null;
+      throw e;
+    });
+  }
+  return hmacKeyPromise;
+}
+
+let tamperReported = { what: '', t: 0 };
+function reportTamper(what) {
+  // The same repair seen by several concurrent reads is one incident.
+  if (what === tamperReported.what && Date.now() - tamperReported.t < 5000) return;
+  tamperReported = { what, t: Date.now() };
+  setTimeout(() => logEvent('tamper', '', what), 0);
+}
+
+/** storage.local.set for protected keys: signs and backs up each value. */
+async function secureSet(obj) {
+  const key = await integrityKey();
+  const out = Object.assign({}, obj, { [KEY_NAME]: keyB64 });
+  for (const k of Object.keys(obj)) {
+    if (!PROTECTED.includes(k)) continue;
+    const json = canonical(obj[k]);
+    out[SIG_PREFIX + k] = await sign(key, json);
+    verified[k] = json;
+    backup.put(k, JSON.parse(json));
+  }
+  return ext.storage.local.set(out);
+}
+
+/** storage.local.get for protected keys: tampered values are replaced by the last good copy. */
+async function secureGet(keys) {
+  const key = await integrityKey();
+  const data = await ext.storage.local.get(keys.concat(keys.map((k) => SIG_PREFIX + k)));
+  const out = {};
+  const repair = {};
+  for (const k of keys) {
+    const json = canonical(data[k]);
+    if (json === verified[k] || (await sign(key, json)) === data[SIG_PREFIX + k]) {
+      verified[k] = json;
+      out[k] = data[k];
+      continue;
+    }
+    const good = await backup.get(k);
+    // Never written yet (fresh install): nothing to protect.
+    if (data[k] === undefined && data[SIG_PREFIX + k] === undefined && good === undefined) continue;
+    if (good !== undefined) {
+      out[k] = good;
+      repair[k] = good;
+    } else {
+      // Nothing to go back to (e.g. backup database lost): keep it but re-sign so we stop alerting.
+      out[k] = data[k];
+      repair[k] = data[k];
+    }
+  }
+  if (Object.keys(repair).length) {
+    await secureSet(repair);
+    reportTamper(Object.keys(repair).join(', ')); // after the repair, so the report sees good data
+  }
+  return out;
+}
+
 async function load() {
-  const data = await ext.storage.local.get(['config', 'state']);
+  const data = await secureGet(['config', 'state']);
   const config = Object.assign({}, DEFAULT_CONFIG, data.config || {});
   const raw = data.state || {};
   const state = {
@@ -83,18 +268,29 @@ async function load() {
     sessions: Object.assign({}, raw.sessions || {}),
     totpLastStep: raw.totpLastStep || 0,
     totpPending: raw.totpPending || null,
+    lastSeen: raw.lastSeen || 0,
   };
   const today = BL.dayKey(Date.now());
-  if (state.usage.date !== today) state.usage = { date: today, used: {} };
+  // Only roll the daily quota forward: setting the clock back must not hand out a fresh day.
+  if (state.usage.date < today) state.usage = { date: today, used: {} };
   return { config, state };
 }
 
 function saveState(state) {
-  return ext.storage.local.set({ state });
+  return secureSet({ state });
 }
 
 function saveConfig(config) {
-  return ext.storage.local.set({ config });
+  return secureSet({ config });
+}
+
+/** Tests only: change state through the signed path (simulates time passing). */
+async function mutateForTest(fn) {
+  return exclusive(async () => {
+    const { state } = await load();
+    fn(state);
+    await saveState(state);
+  });
 }
 
 /* ------------------------------------------------------------------- logic */
@@ -206,7 +402,7 @@ function statusFor(config, state, url, now) {
   if (unlock && unlock.expiresAt > now) {
     return { blocked: false, domain, expiresAt: unlock.expiresAt, showTimer: config.showTimer };
   }
-  return { blocked: true, domain };
+  return { blocked: true, domain, via: rule.via };
 }
 
 function blockedPageUrl(url, domain) {
@@ -280,7 +476,15 @@ function scheduleExpiries(state, config) {
 function tick() {
   return exclusive(async () => {
     const { config, state } = await load();
-    cleanupExpired(state, Date.now());
+    const now = Date.now();
+    // Clock set back (to stretch an unlock or a schedule window): end every unlock.
+    if (state.lastSeen && now < state.lastSeen - CLOCK_SLACK_MS) {
+      const unlocked = Object.keys(state.unlocks);
+      for (const d of unlocked) finishUnlock(state, d, now);
+      logEvent('clock_back', '', Math.round((state.lastSeen - now) / 60000) + ' phút');
+    }
+    state.lastSeen = now;
+    cleanupExpired(state, now);
     await saveState(state); // also persists a day rollover
     scheduleExpiries(state, config);
     pruneVisits(config, false).catch(() => {});
@@ -309,7 +513,7 @@ function historyExclusive(fn) {
 }
 
 async function loadHistory() {
-  const data = await ext.storage.local.get(['history']);
+  const data = await secureGet(['history']);
   const h = data.history || {};
   return { days: h.days || {}, events: Array.isArray(h.events) ? h.events : [] };
 }
@@ -330,7 +534,7 @@ function updateHistory(fn, opts) {
     const history = await loadHistory();
     fn(history, config);
     pruneHistory(history, config, Date.now());
-    await ext.storage.local.set({ history });
+    await secureSet({ history });
   });
 }
 
@@ -435,12 +639,18 @@ function firstBlock(tabId, url) {
 const SESSION_MS = 30 * 60000;
 
 /** Start a login session for the Settings/History pages. Mutates state; caller persists. */
+const SESSION_MAX_MS = 8 * 3600000; // even with activity, log in again after 8 hours
+
+function sessionAlive(s, now) {
+  return !!(s && typeof s === 'object' && s.exp > now && now - s.created < SESSION_MAX_MS);
+}
+
 async function newSession(state, now) {
-  for (const [k, exp] of Object.entries(state.sessions)) if (exp <= now) delete state.sessions[k];
+  for (const [k, s] of Object.entries(state.sessions)) if (!sessionAlive(s, now)) delete state.sessions[k];
   const keys = Object.keys(state.sessions);
   if (keys.length >= 20) delete state.sessions[keys[0]];
   const token = BL.randomBase32(20);
-  state.sessions[await BL.sha256Hex(token)] = now + SESSION_MS;
+  state.sessions[await BL.sha256Hex(token)] = { exp: now + SESSION_MS, created: now };
   return token;
 }
 
@@ -477,12 +687,12 @@ async function checkPassword(config, state, creds, now, context) {
 
   if (creds.token) {
     const key = await BL.sha256Hex(String(creds.token));
-    const exp = state.sessions[key];
-    if (exp && exp > now) {
-      state.sessions[key] = now + SESSION_MS; // sliding expiry
+    const sess = state.sessions[key];
+    if (sessionAlive(sess, now)) {
+      sess.exp = now + SESSION_MS; // sliding expiry, within the absolute cap
       return { ok: true, session: true };
     }
-    if (exp) delete state.sessions[key];
+    if (sess) delete state.sessions[key];
     return { ok: false, error: 'session_expired' };
   }
 
@@ -516,8 +726,10 @@ async function makePasswordFields(password) {
   return { salt, iterations, passwordHash };
 }
 
+const MIN_PASSWORD = 8; // the hash is readable to anyone with DevTools, so short ones crack offline
+
 function validPassword(pw) {
-  return typeof pw === 'string' && pw.length >= 4 && pw.length <= 256;
+  return typeof pw === 'string' && pw.length >= MIN_PASSWORD && pw.length <= 256;
 }
 
 /** Settings without secrets, for the UI. */
@@ -639,6 +851,8 @@ const ALERTS = {
   totp_disabled: ['⚠️', 'TẮT xác thực 2 lớp'],
   backup_code_used: ['🧾', 'Dùng mã dự phòng'],
   backup_codes_renewed: ['🧾', 'Tạo mã dự phòng mới'],
+  tamper: ['🚨', 'Phát hiện chỉnh sửa trái phép dữ liệu extension (đã khôi phục)'],
+  clock_back: ['🕰', 'Đồng hồ máy bị chỉnh lùi — đã khoá lại các trang đang mở'],
 };
 
 function inIncognitoInstance() {
@@ -683,7 +897,7 @@ async function tgSend(token, chatId, text) {
 }
 
 async function loadTelegram() {
-  const data = await ext.storage.local.get(['telegram']);
+  const data = await secureGet(['telegram']);
   return Object.assign({ lastReportDay: '', retryAt: 0, lastError: '', lastSentAt: 0 }, data.telegram || {});
 }
 
@@ -732,7 +946,7 @@ async function maybeSendReport() {
     const latest = await loadTelegram();
     if (res.ok) Object.assign(latest, { lastReportDay: day, retryAt: 0, lastError: '', lastSentAt: now });
     else Object.assign(latest, { retryAt: now + TG_RETRY_MS, lastError: res.error });
-    await ext.storage.local.set({ telegram: latest });
+    await secureSet({ telegram: latest });
   } finally {
     reportInFlight = false;
   }
@@ -780,6 +994,19 @@ function tokenHint(token) {
 }
 
 /* ------------------------------------------------------------------ messages */
+
+const CONTENT_SCRIPT_MESSAGES = new Set(['status', 'enforce', 'heartbeat', 'pageview', 'visitTitle']);
+
+function fromExtensionPage(sender) {
+  return typeof sender.url === 'string' && sender.url.startsWith(ext.runtime.getURL(''));
+}
+
+/** The URL a content script reports must belong to the page it runs in. */
+function sameSite(url, sender) {
+  const actual = sender.url || (sender.tab && sender.tab.url) || '';
+  const a = siteKey(url);
+  return !!a && a === siteKey(actual);
+}
 
 const handlers = {
   /** Content script: is this page allowed right now? */
@@ -1067,7 +1294,7 @@ const handlers = {
         t.lastReportDay = reportTargetDay(config, now);
         t.retryAt = 0;
         t.lastError = '';
-        await ext.storage.local.set({ telegram: t });
+        await secureSet({ telegram: t });
       }
       updateUninstallUrl(config);
       for (const d of Object.keys(state.unlocks)) if (!ruleFor(config, d, now)) finishUnlock(state, d, now);
@@ -1083,8 +1310,8 @@ const handlers = {
   async changePassword(msg) {
     return exclusive(async () => {
       const { config, state } = await load();
-      const creds = msg.token ? { token: msg.token } : { password: msg.oldPassword, code: msg.code };
-      const check = await checkPassword(config, state, creds, Date.now(), 'settings');
+      // Re-authenticate: a logged-in page left open must not be enough to take over.
+      const check = await checkPassword(config, state, { password: msg.oldPassword, code: msg.code }, Date.now(), 'settings');
       await saveState(state);
       if (!check.ok) return check;
       if (!validPassword(msg.newPassword)) return { ok: false, error: 'weak_password' };
@@ -1152,14 +1379,13 @@ const handlers = {
     return exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, { token: msg.token }, now, 'settings');
-      if (!check.ok) return check;
+      const session = await checkPassword(config, state, { token: msg.token }, now, 'settings');
+      if (!session.ok) return session;
       if (!config.totpEnabled) return { ok: true };
-      const second = await checkSecondFactor(config, state, msg.code, now);
-      if (!second.ok) {
-        await saveState(state);
-        return second;
-      }
+      // Fresh password + code; wrong guesses count toward the lockout.
+      const check = await checkPassword(config, state, { password: msg.password, code: msg.code }, now, 'settings');
+      await saveState(state);
+      if (!check.ok) return check;
       config.totpEnabled = false;
       config.totpSecret = null;
       config.backupCodeHashes = [];
@@ -1175,12 +1401,12 @@ const handlers = {
     return exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, { token: msg.token }, now, 'settings');
-      if (!check.ok) return check;
+      const session = await checkPassword(config, state, { token: msg.token }, now, 'settings');
+      if (!session.ok) return session;
       if (!config.totpEnabled) return { ok: false, error: 'not_enabled' };
-      const second = await checkSecondFactor(config, state, msg.code, now);
+      const check = await checkPassword(config, state, { password: msg.password, code: msg.code }, now, 'settings');
       await saveState(state);
-      if (!second.ok) return second;
+      if (!check.ok) return check;
       const codes = BL.backupCodes(8);
       config.backupCodeHashes = await Promise.all(codes.map((c) => BL.sha256Hex(BL.normalizeBackupCode(c))));
       await saveConfig(config);
@@ -1219,7 +1445,7 @@ const handlers = {
   async heartbeat(msg, sender) {
     const domain = siteKey(msg.url);
     const ms = BL.clampInt(msg.ms, 0, HEARTBEAT_MAX_MS, 0);
-    if (!domain || !ms || !sender.tab) return { ok: true };
+    if (!domain || !ms || !sender.tab || !sameSite(msg.url, sender)) return { ok: true };
     // Blocked pages never run the content script, but be safe: don't count them.
     const { config, state } = await load();
     if (statusFor(config, state, msg.url, Date.now()).blocked) return { ok: true };
@@ -1264,7 +1490,7 @@ const handlers = {
   async pageview(msg, sender) {
     const url = cleanUrl(msg.url);
     const domain = siteKey(url);
-    if (!domain || !sender.tab) return { ok: true };
+    if (!domain || !sender.tab || !sameSite(url, sender)) return { ok: true };
     const { config, state } = await load();
     if (statusFor(config, state, url, Date.now()).blocked) return { ok: true };
     const opts = { incognito: !!sender.tab.incognito };
@@ -1331,7 +1557,7 @@ const handlers = {
     });
     if (!check.ok) return check;
     await historyExclusive(async () => {
-      await ext.storage.local.set({ history: { days: {}, events: [] } });
+      await secureSet({ history: { days: {}, events: [] } });
       await pruneVisits(DEFAULT_CONFIG, true);
     });
     logEvent('history_cleared');
@@ -1344,6 +1570,11 @@ ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!handler) return false;
   // Only our own pages and content scripts can talk to us.
   if (sender.id && sender.id !== ext.runtime.id) return false;
+  // Content scripts live inside web pages: they only get what the countdown/history needs.
+  if (!fromExtensionPage(sender) && !CONTENT_SCRIPT_MESSAGES.has(msg.type)) {
+    sendResponse({ ok: false, error: 'forbidden' });
+    return false;
+  }
   Promise.resolve()
     .then(() => handler(msg, sender))
     .then(sendResponse, (err) => sendResponse({ ok: false, error: 'internal', detail: String(err) }));
@@ -1374,7 +1605,32 @@ ext.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !(changes.state || changes.config)) return;
   load().then(({ config, state }) => scheduleExpiries(state, config));
   enforceAll();
+  notifyTabs();
 });
+
+/** Content scripts can't read storage (see below): tell them to re-check instead. */
+let notifyTimer = null;
+function notifyTabs() {
+  clearTimeout(notifyTimer);
+  notifyTimer = setTimeout(async () => {
+    if (!ext.tabs.sendMessage) return;
+    const tabs = await ext.tabs.query({});
+    for (const t of tabs) {
+      if (!/^https?:/.test(t.url || '')) continue;
+      try {
+        const r = ext.tabs.sendMessage(t.id, { type: 'refresh' });
+        if (r && r.catch) r.catch(() => {});
+      } catch (e) {}
+    }
+  }, 300);
+}
+
+// Keep storage away from content scripts (they run inside web pages and are
+// reachable from the page's DevTools console). Chrome 102+; others ignore it.
+try {
+  const r = ext.storage.local.setAccessLevel && ext.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  if (r && r.catch) r.catch(() => {});
+} catch (e) {}
 
 function boot() {
   ext.alarms.create(TICK_ALARM, { periodInMinutes: 1 });

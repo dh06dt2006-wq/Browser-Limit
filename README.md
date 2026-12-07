@@ -106,6 +106,29 @@ Khởi động lại trình duyệt rồi kiểm tra ở `chrome://policy` / `ed
 
 **Safari:** macOS/iOS không có policy khoá extension Safari cho máy cá nhân. Hãy dùng thêm Screen Time → Content & Privacy → giới hạn nội dung web, với passcode Screen Time do người khác giữ.
 
+## Bảo mật (đã kiểm thử tấn công)
+Mô hình đe doạ: chính người dùng trình duyệt muốn vượt rào. `tests/security.test.js` chứa các kịch bản tấn công; mỗi kịch bản phải bị chặn.
+
+| Cách vượt rào | Cách chặn |
+|---|---|
+| Mở DevTools (F12) ngay trên màn hình khoá rồi gõ `chrome.storage.local.set(...)` để xoá mật khẩu, tự thêm lượt mở khoá, reset số lần nhập sai, xoá sạch storage, sửa trạng thái báo cáo Telegram, xoá nhật ký | Mỗi giá trị quan trọng (`config`, `state`, `telegram`, `history`) được ký HMAC‑SHA256 khi ghi; bản sao lưu nằm trong IndexedDB của extension. Giá trị bị sửa → khôi phục bản đúng, ghi sự kiện “Phát hiện chỉnh sửa trái phép” và báo Telegram |
+| DevTools của một trang web thường → chọn context của content script → đọc/sửa storage | `storage.local.setAccessLevel(TRUSTED_CONTEXTS)` (Chrome/Edge 102+): content script không truy cập được storage |
+| Từ content script gửi lệnh `unlock`/`verify`… để dò mật khẩu, hoặc ghi thời gian giả cho trang khác | Content script chỉ được gọi 5 lệnh cần cho đồng hồ/lịch sử; URL báo về phải cùng trang với tab gửi |
+| Nhúng trang bị chặn vào iframe của trang khác (YouTube embed…) | Content script chạy cả trong iframe, trang trong danh sách chặn bị thay bằng thông báo “đang bị chặn” |
+| Chỉnh đồng hồ máy lùi lại để kéo dài thời gian mở khoá / lấy lại quota ngày | Phát hiện đồng hồ lùi > 5 phút → khoá lại mọi trang đang mở, báo Telegram; quota ngày không reset khi ngày lùi |
+| Dò mã 2 lớp qua chức năng “Tắt 2 lớp” (trước đây không tính lượt sai) | Tắt 2 lớp / tạo mã dự phòng mới cần mật khẩu + mã, sai tính vào giới hạn nhập sai |
+| Trang Cài đặt/Lịch sử bỏ quên đang đăng nhập → đổi mật khẩu | Đổi mật khẩu cần mật khẩu hiện tại (+ mã 2 lớp); phiên đăng nhập tối đa 8 giờ |
+| Đọc hash mật khẩu rồi bẻ offline | Mật khẩu mới tối thiểu 8 ký tự (PBKDF2 150.000 vòng) |
+| Vào `chrome://settings/reset` (“Khôi phục cài đặt” tắt mọi extension), `about:support` (Troubleshoot/Refresh Firefox), `about:config`, `about:profiles` | Thêm vào danh sách trang quản lý cần mật khẩu |
+| Đặt tiêu đề trang dạng `=HYPERLINK(...)` để chèn công thức vào file CSV xuất ra | Ô CSV bắt đầu bằng `= + - @` được thêm `'` |
+
+**Giới hạn còn lại (không sửa được từ bên trong extension):**
+- Khoá ký HMAC nằm trong storage của extension. Người đọc hiểu mã nguồn và mở được DevTools trên trang của extension vẫn có thể ký giả + sửa IndexedDB. Lớp policy ở mục “Khoá không cho tắt/gỡ” (`DeveloperToolsAvailability = 0` trên Chrome/Edge, `DisableDeveloperTools` trên Firefox) chặn DevTools trên extension cài bắt buộc — **hãy cài policy** nếu cần khoá thật.
+- Firefox/Safari chưa hỗ trợ `setAccessLevel`: content script ở đó vẫn đọc được storage (việc sửa vẫn bị phát hiện và khôi phục).
+- Bot token Telegram lưu trên máy: người mở được storage có thể dùng token để xoá tin nhắn bot đã gửi (trong 48 giờ). Nếu nghi ngờ, `/revoke` token ở @BotFather. Báo cáo hằng ngày *không đến* cũng là dấu hiệu extension đã bị tắt.
+- Chỉnh đồng hồ **tiến** lên (sang ngày mới) vẫn reset quota ngày, vì không phân biệt được với máy ngủ qua đêm. Đổi giờ hệ thống thường cần quyền admin.
+- Danh sách URL chi tiết (`visits:*`) không được ký (khối lượng lớn); tổng hợp theo trang và nhật ký sự kiện thì có.
+
 ## Về chế độ ẩn danh
 - Extension dùng `"incognito": "split"`: Chrome chạy một bản riêng cho cửa sổ ẩn danh để màn hình khoá hiển thị được trong tab ẩn danh (ở chế độ `spanning`, Chrome không cho mở trang của extension trong tab ẩn danh). Hai bản dùng chung dữ liệu nên mở khoá/khoá ở bên nào cũng áp dụng cho bên kia.
 - Firefox và Safari không có chế độ `split`; chúng dùng chung một bản và vẫn hiển thị màn hình khoá trong cửa sổ riêng tư.

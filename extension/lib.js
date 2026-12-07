@@ -251,7 +251,7 @@
    * (extension manager, debugging/inspect pages).
    */
   const MANAGEMENT_PAGE =
-    /^(?:(?:chrome|edge|brave|opera|vivaldi|coccoc|browser):\/\/(?:extensions|inspect|serviceworker-internals)|about:(?:addons|debugging|serviceworkers))/i;
+    /^(?:(?:chrome|edge|brave|opera|vivaldi|coccoc|browser):\/\/(?:extensions|inspect|serviceworker-internals|settings\/(?:reset|triggeredResetProfileSettings))|about:(?:addons|debugging|serviceworkers|support|config|profiles))/i;
 
   function isManagementPage(url) {
     return MANAGEMENT_PAGE.test(String(url || ''));
@@ -418,6 +418,14 @@
     return 'Có lỗi xảy ra (' + err + ').';
   }
 
+  /** One quoted CSV cell; text starting like a formula is prefixed so Excel shows it as text. */
+  function csvCell(v) {
+    let t = String(v == null ? '' : v);
+    if (typeof v === 'string' && /^[=+@\t\r]/.test(t)) t = "'" + t;
+    if (typeof v === 'string' && /^-/.test(t) && !/^-\d+(\.\d+)?$/.test(t)) t = "'" + t;
+    return '"' + t.replace(/"/g, '""') + '"';
+  }
+
   /* ------------------------------------------------------------ Telegram */
 
   function escapeHtml(text) {
@@ -493,6 +501,7 @@
   }
 
   const BL = {
+    csvCell,
     authError,
     escapeHtml,
     validTelegramToken,

@@ -22,7 +22,7 @@
       case 'locked_out':
         return 'Nhập sai quá nhiều lần. Thử lại lúc ' + new Date(res.until).toLocaleTimeString() + '.';
       case 'weak_password':
-        return 'Mật khẩu phải có ít nhất 4 ký tự.';
+        return 'Mật khẩu phải có ít nhất 8 ký tự.';
       case 'telegram_token':
         return 'Bot token Telegram không hợp lệ (dạng 123456789:AA…).';
       case 'telegram_chat':
@@ -252,6 +252,7 @@
     $('telegramAlerts').checked = settings.telegramAlerts !== false;
     $('telegramUninstall').checked = settings.telegramUninstall !== false;
     renderTotp();
+    document.querySelector('.pw-code').classList.toggle('hidden', !settings.totpEnabled);
     refreshTelegramStatus();
     dirty = false;
     $('saveMsg').textContent = '';
@@ -373,7 +374,9 @@
       $('pwErr').textContent = 'Hai mật khẩu không khớp.';
       return;
     }
-    const res = await send({ type: 'changePassword', token, newPassword: a });
+    const res = await send({ type: 'changePassword', token, oldPassword: $('curPw').value, code: $('pwCode').value.trim(), newPassword: a });
+    $('curPw').value = '';
+    $('pwCode').value = '';
     if (handleExpired(res)) return;
     if (!res || !res.ok) {
       $('pwErr').textContent = errorText(res);
@@ -476,6 +479,7 @@
     }
     settings.totpEnabled = true;
     settings.backupCodesLeft = res.backupCodes.length;
+    document.querySelector('.pw-code').classList.remove('hidden');
     showCodes(res.backupCodes);
   });
 
@@ -508,14 +512,16 @@
   async function totpManage(type) {
     $('totpManageErr').textContent = '';
     const code = $('totpManageCode').value.trim();
-    if (!code) {
-      $('totpManageErr').textContent = 'Nhập mã 6 số hiện tại trước.';
-      $('totpManageCode').focus();
+    const pw = $('totpManagePw').value;
+    if (!pw || !code) {
+      $('totpManageErr').textContent = 'Nhập mật khẩu và mã 6 số hiện tại trước.';
+      (pw ? $('totpManageCode') : $('totpManagePw')).focus();
       return;
     }
     if (type === 'totpDisable' && !confirm('Tắt xác thực 2 lớp? Khi đó chỉ cần mật khẩu.')) return;
-    const res = await send({ type, token, code });
+    const res = await send({ type, token, password: pw, code });
     $('totpManageCode').value = '';
+    $('totpManagePw').value = '';
     if (handleExpired(res)) return;
     if (!res || !res.ok) {
       $('totpManageErr').textContent = errorText(res);
@@ -524,6 +530,7 @@
     if (type === 'totpDisable') {
       settings.totpEnabled = false;
       settings.backupCodesLeft = 0;
+      document.querySelector('.pw-code').classList.add('hidden');
       totpView('totpOff');
     } else {
       settings.backupCodesLeft = res.backupCodes.length;

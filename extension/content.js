@@ -4,8 +4,57 @@
  */
 (function () {
   'use strict';
-  if (window.top !== window) return;
   const ext = globalThis.browser || globalThis.chrome;
+
+  function ask(msg) {
+    try {
+      return Promise.resolve(ext.runtime.sendMessage(msg)).catch(() => null);
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
+  /*
+   * Frames: a blocked site embedded in another page (YouTube player on a blog,
+   * Facebook in an iframe...) must not play either. Replace the frame's content.
+   */
+  if (window.top !== window) {
+    let frameTimer = null;
+    const checkFrame = async () => {
+      const st = await ask({ type: 'status', url: location.href });
+      if (!st) return;
+      // Sites on the block list are blocked inside frames too. In "allow only" mode,
+      // third-party frames (captcha, payment, sign-in widgets) are left alone.
+      if (st.blocked && st.via !== 'allowlist') {
+        try {
+          window.stop();
+        } catch (e) {}
+        const box = document.createElement('div');
+        box.textContent = '🔒 ' + st.domain + ' đang bị chặn (Browser Limit)';
+        box.setAttribute(
+          'style',
+          'all:initial;position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:8px;' +
+            'background:#f6f7fb;color:#111827;font:600 14px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;z-index:2147483647'
+        );
+        const html = document.createElement('html');
+        const body = document.createElement('body');
+        body.appendChild(box);
+        html.appendChild(body);
+        document.replaceChild(html, document.documentElement);
+        return;
+      }
+      clearTimeout(frameTimer);
+      const next = [st.expiresAt, st.blockAt].filter(Boolean).map((t) => t - Date.now() + 300);
+      if (next.length) frameTimer = setTimeout(checkFrame, Math.min(Math.max(0, Math.min(...next)), 6 * 3600 * 1000));
+    };
+    checkFrame();
+    try {
+      ext.runtime.onMessage.addListener((msg) => {
+        if (msg && msg.type === 'refresh') checkFrame();
+      });
+    } catch (e) {}
+    return;
+  }
 
   let host = null; // shadow host element
   let label = null;
@@ -216,11 +265,11 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') refresh();
   });
+  // Storage is not readable from content scripts; the background pings us when
+  // an unlock/lock or a settings change happens.
   try {
-    ext.storage.onChanged.addListener((changes, area) => {
-      if (area === 'local' && (changes.state || changes.config)) refresh();
+    ext.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === 'refresh') refresh();
     });
-  } catch (e) {
-    /* storage not exposed to content scripts in this browser */
-  }
+  } catch (e) {}
 })();

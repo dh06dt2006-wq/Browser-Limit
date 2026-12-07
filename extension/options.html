@@ -57,10 +57,10 @@
       <h2>Đặt mật khẩu</h2>
       <p class="muted">Mật khẩu này dùng để mở khoá trang bị chặn và để thay đổi cài đặt. Hãy để người khác (phụ huynh, bạn bè...) giữ nếu bạn muốn tự kỷ luật.</p>
       <form id="setupForm" autocomplete="off">
-        <label for="setupPw">Mật khẩu (ít nhất 4 ký tự)</label>
-        <input type="password" id="setupPw" required minlength="4">
+        <label for="setupPw">Mật khẩu (ít nhất 8 ký tự)</label>
+        <input type="password" id="setupPw" required minlength="8">
         <label for="setupPw2">Nhập lại mật khẩu</label>
-        <input type="password" id="setupPw2" required minlength="4">
+        <input type="password" id="setupPw2" required minlength="8">
         <div class="actions"><button type="submit">Lưu mật khẩu</button></div>
         <p class="error" id="setupErr"></p>
       </form>
@@ -261,6 +261,7 @@
         <div id="totpOn" class="hidden">
           <p><b>Trạng thái:</b> <span class="success" style="margin:0">đang bật</span> · còn <b id="totpLeft"></b> mã dự phòng.</p>
           <form id="totpManageForm" class="row" autocomplete="off">
+            <input type="password" id="totpManagePw" class="grow" placeholder="Mật khẩu" autocomplete="off">
             <input type="text" id="totpManageCode" class="grow" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="Mã 6 số / mã dự phòng">
             <button type="button" class="secondary" id="totpRenew">Tạo mã dự phòng mới</button>
             <button type="button" class="danger" id="totpDisable">Tắt xác thực 2 lớp</button>
@@ -273,8 +274,12 @@
         <h2>Đổi mật khẩu</h2>
         <form id="pwForm" autocomplete="off">
           <div class="grid">
-            <div><label for="newPw">Mật khẩu mới</label><input type="password" id="newPw" minlength="4" required></div>
-            <div><label for="newPw2">Nhập lại</label><input type="password" id="newPw2" minlength="4" required></div>
+            <div><label for="curPw">Mật khẩu hiện tại</label><input type="password" id="curPw" required></div>
+            <div class="pw-code hidden"><label for="pwCode">Mã xác thực 2 lớp</label><input type="text" id="pwCode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="6 số"></div>
+          </div>
+          <div class="grid">
+            <div><label for="newPw">Mật khẩu mới</label><input type="password" id="newPw" minlength="8" required></div>
+            <div><label for="newPw2">Nhập lại</label><input type="password" id="newPw2" minlength="8" required></div>
           </div>
           <div class="actions"><button type="submit" class="secondary">Đổi mật khẩu</button></div>
           <p class="error" id="pwErr"></p>
