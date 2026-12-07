@@ -155,6 +155,20 @@
       </section>
 
       <section class="card">
+        <h2>Lịch sử</h2>
+        <label class="check" style="margin-top:4px"><input type="checkbox" id="historyEnabled"> Ghi lịch sử sử dụng (thời gian từng trang, lượt truy cập, số lần bị chặn, nhật ký mở khoá)</label>
+        <label class="check"><input type="checkbox" id="historyIncognito"> Ghi cả cửa sổ ẩn danh / riêng tư</label>
+        <div class="grid">
+          <div>
+            <label for="historyDays">Lưu trong (ngày)</label>
+            <input type="number" id="historyDays" min="1" max="365">
+          </div>
+        </div>
+        <div class="actions" style="justify-content:flex-start"><button type="button" class="secondary" id="openHistory">Xem lịch sử sử dụng</button></div>
+        <p class="muted">Lịch sử chỉ lưu trên máy này (trong trình duyệt), không gửi đi đâu. Xem lịch sử cần mật khẩu.</p>
+      </section>
+
+      <section class="card">
         <h2>Đổi mật khẩu</h2>
         <form id="pwForm" autocomplete="off">
           <div class="grid">

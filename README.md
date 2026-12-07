@@ -8,6 +8,7 @@ Extension chặn các trang web gây xao nhãng trên **Chrome, Edge, Brave, Ope
 - **Lịch chặn theo giờ**: mỗi trang chọn *Luôn luôn* hoặc *Theo lịch*. Tạo các khung giờ (chọn ngày trong tuần + giờ bắt đầu/kết thúc, hỗ trợ qua đêm như 22:00 → 06:00). Trong khung giờ trang bị chặn (cần mật khẩu để mở); ngoài khung giờ dùng tự do. Đến giờ bắt đầu, tab đang mở bị khoá ngay; hết khung giờ, màn hình khoá tự mở lại trang.
 - **Chế độ “Chỉ cho phép”** (allowlist): chặn **mọi** trang web trừ danh sách được phép (vd chỉ cho `google.com`, `wikipedia.org`, `classroom.google.com`). Áp dụng luôn luôn hoặc chỉ trong khung giờ của Lịch chặn (ngoài giờ thì danh sách chặn thường hoạt động như cũ). Trang không được phép vẫn mở được bằng mật khẩu + thời gian, tính theo tên miền chính (mở `youtube.com` là mở luôn `m.youtube.com`).
 - **Cho phép vĩnh viễn ngay từ màn hình khoá** (cần mật khẩu): trang bị chặn vì chế độ “Chỉ cho phép” → *Thêm vào danh sách cho phép* (chọn chỉ host đó, vd `accounts.google.com`, hoặc cả tên miền chính `google.com`); trang nằm trong danh sách chặn → *Xoá khỏi danh sách chặn*.
+- **Lịch sử sử dụng**: ghi thời gian dùng thực tế từng trang (chỉ tính khi tab đang hiển thị và cửa sổ đang được focus), số lượt truy cập, số lần bị chặn, và nhật ký sự kiện (mở khoá bao nhiêu phút, nhập sai mật khẩu, bị khoá nhập, thêm/bỏ trang, đổi cài đặt...). Trang **Lịch sử** (cần mật khẩu) có biểu đồ theo ngày, bảng các trang dùng nhiều nhất, lọc nhật ký, xuất CSV, xoá lịch sử. Popup hiện tổng thời gian hôm nay + 3 trang dùng nhiều nhất. Tuỳ chọn: bật/tắt, số ngày lưu (mặc định 30), có ghi cửa sổ ẩn danh không. Dữ liệu chỉ lưu trên máy, không gửi đi đâu.
 - Giới hạn tổng thời gian **mỗi ngày** cho từng trang (tuỳ chọn). Hết quota thì không mở được tới hôm sau, kể cả có mật khẩu.
 - Nhập sai mật khẩu quá N lần → khoá nhập trong M phút.
 - Muốn sửa/xoá danh sách hoặc đổi cài đặt phải có mật khẩu. **Thêm** trang chặn thì không cần (nút “Chặn trang này” trong popup).
@@ -27,6 +28,7 @@ extension/        mã nguồn extension (Manifest V3, dùng chung cho mọi trì
   popup.html/js   popup trên thanh công cụ
   options.html/js trang cài đặt
   lib.js          hàm dùng chung
+  history.html/js  trang lịch sử sử dụng (cần mật khẩu)
   guard.html/js    trang chặn chrome://extensions, about:addons... (cần mật khẩu)
 policies/         script cài policy để KHÔNG thể tắt/gỡ extension (Windows/macOS/Linux)
 scripts/build.sh  đóng gói zip vào dist/

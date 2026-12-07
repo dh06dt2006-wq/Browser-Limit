@@ -116,6 +116,49 @@
 
   refresh();
 
+  /* ---- usage tracking: count time while the tab is visible and its window focused ---- */
+  const BEAT_MS = 15000;
+  let activeSince = 0;
+
+  function isActive() {
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+
+  function flush() {
+    if (!activeSince) return;
+    const now = Date.now();
+    const ms = Math.min(now - activeSince, 60000);
+    activeSince = isActive() ? now : 0;
+    if (ms >= 1000) send({ type: 'heartbeat', url: location.href, ms });
+  }
+
+  function onActivity() {
+    if (isActive()) {
+      if (!activeSince) activeSince = Date.now();
+    } else {
+      flush();
+      activeSince = 0;
+    }
+  }
+
+  setInterval(() => {
+    if (isActive()) {
+      if (!activeSince) activeSince = Date.now();
+      else flush();
+    } else if (activeSince) {
+      flush();
+      activeSince = 0;
+    }
+  }, BEAT_MS);
+  window.addEventListener('focus', onActivity);
+  window.addEventListener('blur', onActivity);
+  document.addEventListener('visibilitychange', onActivity);
+  window.addEventListener('pagehide', () => {
+    flush();
+    activeSince = 0;
+  });
+  onActivity();
+
   // Back/forward cache restores pages without a new navigation.
   window.addEventListener('pageshow', (e) => {
     if (e.persisted) refresh();

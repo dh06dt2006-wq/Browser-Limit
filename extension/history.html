@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lịch sử sử dụng – Browser Limit</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+    header { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+    header img { width: 40px; height: 40px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+    .toolbar .spacer { flex: 1; }
+    .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .tile { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+    .tile .label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .tile .value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; white-space: nowrap; }
+
+    /* Daily chart: one series (time per day), bars from a shared baseline */
+    .chart { position: relative; height: 180px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--border); margin-left: 48px; }
+    .chart .col { position: relative; z-index: 1; flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; cursor: default; }
+    .chart .bar { width: 100%; background: var(--accent); border-radius: 4px 4px 0 0; min-height: 0; }
+    .chart .col:hover .bar { opacity: .75; }
+    .chart .grid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--border); pointer-events: none; }
+    .chart .grid span { position: absolute; left: -48px; width: 42px; text-align: right; top: -8px; font-size: 11px; color: var(--muted); }
+    .xlabels { position: relative; height: 16px; margin: 6px 0 0 48px; font-size: 11px; color: var(--muted); }
+    .xlabels span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+
+    .tooltip { position: fixed; z-index: 10; pointer-events: none; background: var(--text); color: var(--bg); font-size: 12px; padding: 6px 8px; border-radius: 8px; white-space: nowrap; }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    td.domain { font-weight: 600; word-break: break-all; }
+    .hbar { height: 8px; background: var(--accent); border-radius: 0 4px 4px 0; margin-top: 4px; }
+    .scroll { max-height: 420px; overflow: auto; }
+    select { font: inherit; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+    .ev-bad { color: var(--danger); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon128.png" alt="">
+      <div>
+        <h1 style="margin:0">Lịch sử sử dụng</h1>
+        <div class="muted">Thời gian dùng từng trang, số lượt truy cập, số lần bị chặn và nhật ký mở khoá.</div>
+      </div>
+    </header>
+
+    <section id="login" class="card">
+      <h2>Nhập mật khẩu để xem lịch sử</h2>
+      <form id="loginForm" autocomplete="off">
+        <input type="password" id="loginPw" required autofocus>
+        <div class="row" style="justify-content:flex-end;margin-top:12px"><button type="submit">Xem</button></div>
+        <p class="error" id="loginErr"></p>
+      </form>
+    </section>
+
+    <div id="content" class="hidden">
+      <p class="error hidden" id="disabledNote" style="margin-bottom:12px">Đang tắt ghi lịch sử (bật lại trong Cài đặt → Lịch sử).</p>
+
+      <div class="toolbar">
+        <div class="chips" id="ranges" style="margin:0"></div>
+        <span class="spacer"></span>
+        <button class="secondary small" id="exportUsage">Xuất CSV thời gian</button>
+        <button class="secondary small" id="exportEvents">Xuất CSV nhật ký</button>
+        <button class="danger small" id="clear">Xoá lịch sử</button>
+      </div>
+
+      <div class="tiles">
+        <div class="tile"><div class="label">Tổng thời gian</div><div class="value" id="tTime"></div></div>
+        <div class="tile"><div class="label">Số trang</div><div class="value" id="tSites"></div></div>
+        <div class="tile"><div class="label">Lượt truy cập</div><div class="value" id="tVisits"></div></div>
+        <div class="tile"><div class="label">Lần bị chặn</div><div class="value" id="tBlocked"></div></div>
+        <div class="tile"><div class="label">Lần mở khoá</div><div class="value" id="tUnlocks"></div></div>
+      </div>
+
+      <section class="card" id="chartCard">
+        <h2>Thời gian sử dụng mỗi ngày</h2>
+        <div class="chart" id="chart" role="img"></div>
+        <div class="xlabels" id="xlabels"></div>
+      </section>
+
+      <section class="card">
+        <h2>Các trang đã dùng</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Trang web</th><th>Thời gian</th><th class="num">Lượt truy cập</th><th class="num">Bị chặn</th></tr></thead>
+            <tbody id="sites"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="noSites">Chưa có dữ liệu trong khoảng này.</p>
+      </section>
+
+      <section class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">Nhật ký</h2>
+          <select id="evFilter">
+            <option value="">Tất cả sự kiện</option>
+            <option value="unlock">Mở khoá</option>
+            <option value="wrong_password">Nhập sai mật khẩu / khoá nhập</option>
+            <option value="changes">Thay đổi danh sách & cài đặt</option>
+          </select>
+        </div>
+        <div class="scroll" style="margin-top:8px">
+          <table>
+            <thead><tr><th>Thời điểm</th><th>Sự kiện</th><th>Trang / nơi</th><th>Chi tiết</th></tr></thead>
+            <tbody id="events"></tbody>
+          </table>
+        </div>
+        <p class="muted" id="noEvents">Không có sự kiện nào.</p>
+      </section>
+    </div>
+  </main>
+  <div class="tooltip hidden" id="tooltip"></div>
+  <script src="lib.js"></script>
+  <script src="history.js"></script>
+</body>
+</html>

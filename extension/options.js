@@ -167,7 +167,7 @@
   $('addNight').addEventListener('click', () => addSchedule({ days: [0, 1, 2, 3, 4, 5, 6], start: '22:00', end: '06:00' }));
   $('addSchedule').addEventListener('click', () => addSchedule({ days: [1, 2, 3, 4, 5], start: '09:00', end: '12:00' }));
 
-  ['allowlistEnabled', 'allowlistMode'].forEach((id) =>
+  ['allowlistEnabled', 'allowlistMode', 'historyEnabled', 'historyIncognito', 'historyDays'].forEach((id) =>
     $(id).addEventListener('change', () => settings && updateScheduleWarn())
   );
 
@@ -222,6 +222,9 @@
     $('maxAttempts').value = settings.maxAttempts;
     $('lockoutMin').value = settings.lockoutMin;
     $('guardManagement').checked = settings.guardManagement;
+    $('historyEnabled').checked = settings.historyEnabled !== false;
+    $('historyIncognito').checked = settings.historyIncognito !== false;
+    $('historyDays').value = settings.historyDays || 30;
     $('adminMinutes').value = settings.adminMinutes;
     dirty = false;
     $('saveMsg').textContent = '';
@@ -240,6 +243,9 @@
       maxAttempts: $('maxAttempts').value,
       lockoutMin: $('lockoutMin').value,
       guardManagement: $('guardManagement').checked,
+      historyEnabled: $('historyEnabled').checked,
+      historyIncognito: $('historyIncognito').checked,
+      historyDays: $('historyDays').value,
       adminMinutes: $('adminMinutes').value,
     };
   }
@@ -331,6 +337,8 @@
     $('newPw').value = $('newPw2').value = '';
     $('pwOk').classList.remove('hidden');
   });
+
+  $('openHistory').addEventListener('click', () => ext.tabs.create({ url: ext.runtime.getURL('history.html') }));
 
   $('logout').addEventListener('click', () => {
     if (dirty && !confirm('Bạn có thay đổi chưa lưu. Vẫn khoá cài đặt?')) return;

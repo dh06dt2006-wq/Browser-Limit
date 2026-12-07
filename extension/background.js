@@ -28,6 +28,9 @@ const DEFAULT_CONFIG = {
   adminMinutes: 5,
   maxAttempts: 5,
   lockoutMin: 5,
+  historyEnabled: true, // record time spent, visits and events
+  historyDays: 30, // retention
+  historyIncognito: true, // also record incognito/private windows
 };
 
 const DEFAULT_STATE = {
@@ -219,6 +222,11 @@ async function enforceTab(tabId, url, ctx) {
   }
   const st = statusFor(config, state, url, Date.now());
   if (st.blocked) {
+    if (firstBlock(tabId, url)) {
+      tabIncognito(tabId).then((incognito) =>
+        updateHistory((h) => bumpSite(h, st.domain, 'blocked', 1), { incognito })
+      );
+    }
     try {
       await ext.tabs.update(tabId, { url: blockedPageUrl(url, st.domain) });
     } catch (e) {
@@ -253,13 +261,96 @@ function tick() {
   }).then(enforceAll);
 }
 
+/* ------------------------------------------------------------------- history */
+/*
+ * storage.local.history = {
+ *   days:   { 'YYYY-MM-DD': { domain: { ms, visits, blocked } } },
+ *   events: [{ t, type, domain, detail }]   // newest last
+ * }
+ * Kept under its own key so frequent writes don't wake listeners of config/state.
+ */
+
+const HISTORY_MAX_EVENTS = 2000;
+const HEARTBEAT_MAX_MS = 60000;
+
+let historyQueue = Promise.resolve();
+function historyExclusive(fn) {
+  const run = historyQueue.then(fn, fn);
+  historyQueue = run.catch(() => {});
+  return run;
+}
+
+async function loadHistory() {
+  const data = await ext.storage.local.get(['history']);
+  const h = data.history || {};
+  return { days: h.days || {}, events: Array.isArray(h.events) ? h.events : [] };
+}
+
+function pruneHistory(history, config, now) {
+  const cutoff = BL.dayKey(BL.startOfDay(now) - (config.historyDays - 1) * 86400000);
+  for (const day of Object.keys(history.days)) if (day < cutoff) delete history.days[day];
+  const oldest = BL.startOfDay(now) - (config.historyDays - 1) * 86400000;
+  history.events = history.events.filter((e) => e.t >= oldest).slice(-HISTORY_MAX_EVENTS);
+}
+
+/** Apply `fn(history, config)` if history is on (and allowed for this window). */
+function updateHistory(fn, opts) {
+  return historyExclusive(async () => {
+    const { config } = await load();
+    if (!config.historyEnabled || !isConfigured(config)) return;
+    if (opts && opts.incognito && !config.historyIncognito) return;
+    const history = await loadHistory();
+    fn(history, config);
+    pruneHistory(history, config, Date.now());
+    await ext.storage.local.set({ history });
+  });
+}
+
+function bumpSite(history, domain, field, amount) {
+  const day = BL.dayKey(Date.now());
+  const sites = history.days[day] || (history.days[day] = {});
+  const rec = sites[domain] || (sites[domain] = { ms: 0, visits: 0, blocked: 0 });
+  rec[field] = (rec[field] || 0) + amount;
+}
+
+function logEvent(type, domain, detail, opts) {
+  return updateHistory((h) => {
+    h.events.push({ t: Date.now(), type, domain: domain || '', detail: detail || '' });
+  }, opts);
+}
+
+function siteKey(url) {
+  const host = BL.hostFromUrl(url);
+  return host ? BL.baseDomain(host) : '';
+}
+
+async function tabIncognito(tabId) {
+  try {
+    const tab = await ext.tabs.get(tabId);
+    return !!(tab && tab.incognito);
+  } catch (e) {
+    return false;
+  }
+}
+
+// The same blocked navigation can be reported by several events; count it once.
+const recentBlocks = new Map();
+function firstBlock(tabId, url) {
+  const key = tabId + ' ' + url;
+  const now = Date.now();
+  for (const [k, t] of recentBlocks) if (now - t > 5000) recentBlocks.delete(k);
+  if (recentBlocks.has(key)) return false;
+  recentBlocks.set(key, now);
+  return true;
+}
+
 /* ------------------------------------------------------------------ password */
 
 /**
  * Verify a password, applying the failed-attempt lockout.
  * Mutates state.failed; caller must persist state.
  */
-async function checkPassword(config, state, password, now) {
+async function checkPassword(config, state, password, now, context) {
   if (!isConfigured(config)) return { ok: false, error: 'not_configured' };
   if (state.failed.until > now) return { ok: false, error: 'locked_out', until: state.failed.until };
   const hash = await BL.hashPassword(String(password || ''), config.salt, config.iterations);
@@ -268,8 +359,10 @@ async function checkPassword(config, state, password, now) {
     return { ok: true };
   }
   state.failed.count += 1;
+  logEvent('wrong_password', context);
   if (state.failed.count >= config.maxAttempts) {
     state.failed = { count: 0, until: now + config.lockoutMin * 60000 };
+    logEvent('lockout', context, config.lockoutMin + ' phút');
     return { ok: false, error: 'locked_out', until: state.failed.until };
   }
   return { ok: false, error: 'wrong_password', attemptsLeft: config.maxAttempts - state.failed.count };
@@ -303,6 +396,9 @@ function publicSettings(config, state, now) {
     maxSessionMin: config.maxSessionMin,
     presets: config.presets,
     showTimer: config.showTimer,
+    historyEnabled: config.historyEnabled,
+    historyDays: config.historyDays,
+    historyIncognito: config.historyIncognito,
     guardManagement: config.guardManagement,
     adminMinutes: config.adminMinutes,
     maxAttempts: config.maxAttempts,
@@ -358,6 +454,9 @@ function sanitizeSettings(input, current) {
     maxSessionMin,
     presets,
     showTimer: input.showTimer !== false,
+    historyEnabled: input.historyEnabled !== false,
+    historyDays: BL.clampInt(input.historyDays, 1, 365, current.historyDays),
+    historyIncognito: input.historyIncognito !== false,
     guardManagement: input.guardManagement !== false,
     adminMinutes: BL.clampInt(input.adminMinutes, 1, 60, current.adminMinutes),
     maxAttempts: BL.clampInt(input.maxAttempts, 1, 50, current.maxAttempts),
@@ -416,7 +515,7 @@ const handlers = {
       const remaining = remainingTodayMs(config, state, domain, now);
       if (remaining !== null && remaining < 1000) return { ok: false, error: 'daily_limit' };
 
-      const check = await checkPassword(config, state, msg.password, now);
+      const check = await checkPassword(config, state, msg.password, now, msg.domain);
       await saveState(state);
       if (!check.ok) return check;
 
@@ -426,6 +525,7 @@ const handlers = {
       if (left !== null) ms = Math.min(ms, left);
       state.unlocks[domain] = { start: now, expiresAt: now + ms };
       await saveState(state);
+      logEvent('unlock', domain, Math.round(ms / 60000) + ' phút');
       scheduleExpiries(state, config);
       return { ok: true, expiresAt: now + ms, url: BL.safeReturnUrl(msg.url, domain) };
     });
@@ -447,7 +547,7 @@ const handlers = {
       const rule = ruleFor(config, host || domain, now);
       if (!rule) return { ok: true, url: BL.safeReturnUrl(msg.url, domain) };
 
-      const check = await checkPassword(config, state, msg.password, now);
+      const check = await checkPassword(config, state, msg.password, now, msg.domain);
       await saveState(state);
       if (!check.ok) return check;
 
@@ -464,6 +564,8 @@ const handlers = {
       finishUnlock(state, rule.domain, now);
       await saveConfig(config);
       await saveState(state);
+      if (added) logEvent('allowlist_add', added);
+      if (removed) logEvent('blocklist_remove', removed);
       return { ok: true, added, removed, url: BL.safeReturnUrl(msg.url, domain) };
     });
     if (result.ok) await enforceAll();
@@ -476,6 +578,7 @@ const handlers = {
       const now = Date.now();
       if (msg.all) Object.keys(state.unlocks).forEach((d) => finishUnlock(state, d, now));
       else finishUnlock(state, BL.normalizeDomain(msg.domain), now);
+      logEvent('lock', msg.all ? '' : BL.normalizeDomain(msg.domain), msg.all ? 'tất cả' : '');
       await saveState(state);
     });
     await enforceAll();
@@ -489,8 +592,15 @@ const handlers = {
     cleanupExpired(state, now);
     const host = BL.hostFromUrl((msg && msg.url) || '');
     const rule = host ? ruleFor(config, host, now) : null;
+    const history = config.historyEnabled ? await loadHistory() : null;
+    const todaySites = (history && history.days[BL.dayKey(now)]) || {};
+    const today = Object.entries(todaySites)
+      .map(([domain, r]) => ({ domain, ms: r.ms || 0 }))
+      .filter((x) => x.ms >= 1000)
+      .sort((a, b) => b.ms - a.ms);
     return {
       configured: isConfigured(config),
+      today: config.historyEnabled ? { totalMs: today.reduce((a, x) => a + x.ms, 0), top: today.slice(0, 3) } : null,
       allowlist: config.allowlistEnabled ? { active: allowlistActive(config, now), count: config.allowed.length } : null,
       current: host
         ? {
@@ -559,8 +669,11 @@ const handlers = {
     return exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, msg.password, now);
-      if (check.ok) state.adminUntil = now + config.adminMinutes * 60000;
+      const check = await checkPassword(config, state, msg.password, now, 'admin');
+      if (check.ok) {
+        state.adminUntil = now + config.adminMinutes * 60000;
+        logEvent('admin_unlock', '', config.adminMinutes + ' phút');
+      }
       await saveState(state);
       if (!check.ok) return check;
       scheduleExpiries(state, config);
@@ -592,7 +705,7 @@ const handlers = {
   async verify(msg) {
     return exclusive(async () => {
       const { config, state } = await load();
-      const check = await checkPassword(config, state, msg.password, Date.now());
+      const check = await checkPassword(config, state, msg.password, Date.now(), 'settings');
       await saveState(state);
       if (!check.ok) return check;
       return { ok: true, settings: publicSettings(config, state, Date.now()) };
@@ -603,12 +716,13 @@ const handlers = {
     const result = await exclusive(async () => {
       const { config, state } = await load();
       const now = Date.now();
-      const check = await checkPassword(config, state, msg.password, now);
+      const check = await checkPassword(config, state, msg.password, now, 'settings');
       if (!check.ok) {
         await saveState(state);
         return check;
       }
       Object.assign(config, sanitizeSettings(msg.settings || {}, config));
+      logEvent('settings_saved');
       for (const d of Object.keys(state.unlocks)) if (!ruleFor(config, d, now)) finishUnlock(state, d, now);
       await saveConfig(config);
       await saveState(state);
@@ -622,14 +736,59 @@ const handlers = {
   async changePassword(msg) {
     return exclusive(async () => {
       const { config, state } = await load();
-      const check = await checkPassword(config, state, msg.oldPassword, Date.now());
+      const check = await checkPassword(config, state, msg.oldPassword, Date.now(), 'settings');
       await saveState(state);
       if (!check.ok) return check;
       if (!validPassword(msg.newPassword)) return { ok: false, error: 'weak_password' };
       Object.assign(config, await makePasswordFields(msg.newPassword));
       await saveConfig(config);
+      logEvent('password_changed');
       return { ok: true };
     });
+  },
+
+  /** Content script: the page was visible and focused for `ms`. */
+  async heartbeat(msg, sender) {
+    const domain = siteKey(msg.url);
+    const ms = BL.clampInt(msg.ms, 0, HEARTBEAT_MAX_MS, 0);
+    if (!domain || !ms || !sender.tab) return { ok: true };
+    // Blocked pages never run the content script, but be safe: don't count them.
+    const { config, state } = await load();
+    if (statusFor(config, state, msg.url, Date.now()).blocked) return { ok: true };
+    await updateHistory((h) => bumpSite(h, domain, 'ms', ms), { incognito: !!sender.tab.incognito });
+    return { ok: true };
+  },
+
+  async getHistory(msg) {
+    const check = await exclusive(async () => {
+      const { config, state } = await load();
+      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      await saveState(state);
+      return res;
+    });
+    if (!check.ok) return check;
+    const { config } = await load();
+    const history = await loadHistory();
+    pruneHistory(history, config, Date.now());
+    return {
+      ok: true,
+      days: history.days,
+      events: history.events,
+      settings: { historyEnabled: config.historyEnabled, historyDays: config.historyDays, historyIncognito: config.historyIncognito },
+    };
+  },
+
+  async clearHistory(msg) {
+    const check = await exclusive(async () => {
+      const { config, state } = await load();
+      const res = await checkPassword(config, state, msg.password, Date.now(), 'history');
+      await saveState(state);
+      return res;
+    });
+    if (!check.ok) return check;
+    await historyExclusive(() => ext.storage.local.set({ history: { days: {}, events: [] } }));
+    logEvent('history_cleared');
+    return { ok: true };
   },
 };
 
@@ -651,7 +810,15 @@ ext.webNavigation.onBeforeNavigate.addListener((d) => {
 });
 
 ext.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId === 0) enforceTab(d.tabId, d.url);
+  if (d.frameId !== 0) return;
+  enforceTab(d.tabId, d.url);
+  const domain = siteKey(d.url);
+  if (domain && d.transitionType !== 'reload' && d.tabId >= 0) {
+    load().then(({ config, state }) => {
+      if (statusFor(config, state, d.url, Date.now()).blocked) return;
+      tabIncognito(d.tabId).then((incognito) => updateHistory((h) => bumpSite(h, domain, 'visits', 1), { incognito }));
+    });
+  }
 });
 
 ext.tabs.onUpdated.addListener((tabId, info) => {

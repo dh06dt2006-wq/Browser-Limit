@@ -45,6 +45,7 @@ function createEnv() {
       query: async () => [...tabs.entries()].map(([id, url]) => ({ id, url })),
       update: async (id, { url }) => tabs.set(id, url),
       remove: async (id) => tabs.delete(id),
+      get: async (id) => ({ id, url: tabs.get(id), incognito: id >= 100 }),
       onUpdated: on('tabUpdated'),
     },
     webNavigation: { onBeforeNavigate: on('beforeNav'), onCommitted: on('committed') },
@@ -432,4 +433,96 @@ test('allowSite: removes a blocklisted site; scope cannot escape the blocked dom
   const forged = await env2.send({ type: 'allowSite', domain: 'example.com', url: 'https://evil.test/', scope: 'host', password: 'pass1234' });
   assert.equal(forged.added, 'example.com');
   assert.equal((await env2.send({ type: 'status', url: 'https://evil.test/' })).blocked, true);
+});
+
+/* --------------------------------------------------------------- history */
+const tabSender = (id) => ({ id: 'self', tab: { id, incognito: id >= 100, url: '' } });
+
+test('history: time, visits, blocked attempts and events are recorded', async () => {
+  const env = createEnv();
+  await configured(env, [{ domain: 'facebook.com' }]);
+
+  await env.send({ type: 'heartbeat', url: 'https://www.youtube.com/watch', ms: 15000 }, tabSender(1));
+  await env.send({ type: 'heartbeat', url: 'https://m.youtube.com/', ms: 10000 }, tabSender(1));
+  await env.send({ type: 'heartbeat', url: 'https://example.com/', ms: 999999 }, tabSender(1)); // capped at 60s
+  await env.send({ type: 'heartbeat', url: 'chrome://newtab/', ms: 5000 }, tabSender(1)); // ignored
+
+  env.tabs.set(2, 'https://wiki.org/');
+  env.listeners.committed({ tabId: 2, frameId: 0, url: 'https://en.wiki.org/a', transitionType: 'link' });
+  env.listeners.committed({ tabId: 2, frameId: 0, url: 'https://en.wiki.org/a', transitionType: 'reload' });
+  env.listeners.committed({ tabId: 2, frameId: 1, url: 'https://ads.test/', transitionType: 'link' });
+
+  env.tabs.set(3, 'https://facebook.com/');
+  env.listeners.beforeNav({ tabId: 3, frameId: 0, url: 'https://facebook.com/' });
+  env.listeners.tabUpdated(3, { url: 'https://facebook.com/' }); // same attempt, counted once
+  await settle();
+
+  await env.send({ type: 'unlock', domain: 'facebook.com', password: 'wrong', minutes: 5 });
+  await env.send({ type: 'unlock', domain: 'facebook.com', password: 'pass1234', minutes: 5 });
+  await settle();
+
+  const h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  assert.equal(h.ok, true);
+  const today = h.days[Object.keys(h.days)[0]];
+  assert.equal(today['youtube.com'].ms, 25000, 'subdomains merged');
+  assert.equal(today['example.com'].ms, 60000);
+  assert.equal(today['wiki.org'].visits, 1, 'reloads and frames not counted');
+  assert.equal(today['ads.test'], undefined);
+  assert.equal(today['facebook.com'].blocked, 1);
+  assert.equal(today['facebook.com'].visits || 0, 0, 'blocked navigations are not visits');
+  const types = h.events.map((e) => e.type);
+  assert.ok(types.includes('wrong_password'));
+  assert.ok(types.includes('unlock'));
+  assert.equal(h.events.find((e) => e.type === 'unlock').detail, '5 phút');
+  assert.equal(JSON.stringify(h).includes('passwordHash'), false);
+
+  const popup = await env.send({ type: 'popupState', url: '' });
+  assert.equal(popup.today.totalMs, 85000);
+  assert.equal(popup.today.top[0].domain, 'example.com');
+});
+
+test('history: viewing and clearing need the password', async () => {
+  const env = createEnv();
+  await configured(env);
+  await env.send({ type: 'heartbeat', url: 'https://a.com/', ms: 5000 }, tabSender(1));
+  assert.equal((await env.send({ type: 'getHistory', password: 'x' })).error, 'wrong_password');
+  assert.equal((await env.send({ type: 'clearHistory', password: 'x' })).error, 'wrong_password');
+  assert.equal((await env.send({ type: 'clearHistory', password: 'pass1234' })).ok, true);
+  await settle();
+  const h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  assert.deepEqual(h.days, {});
+  assert.deepEqual(h.events.map((e) => e.type), ['history_cleared']);
+});
+
+test('history: can be turned off, or skip incognito', async () => {
+  const env = createEnv();
+  await configured(env);
+  await env.send({ type: 'saveSettings', password: 'pass1234', settings: { sites: [], historyIncognito: false } });
+  await env.send({ type: 'heartbeat', url: 'https://private.com/', ms: 5000 }, tabSender(100));
+  await env.send({ type: 'heartbeat', url: 'https://normal.com/', ms: 5000 }, tabSender(1));
+  let h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  let today = Object.values(h.days)[0];
+  assert.ok(today['normal.com']);
+  assert.equal(today['private.com'], undefined);
+
+  await env.send({ type: 'clearHistory', password: 'pass1234' });
+  await env.send({ type: 'saveSettings', password: 'pass1234', settings: { sites: [], historyEnabled: false } });
+  await env.send({ type: 'heartbeat', url: 'https://normal.com/', ms: 5000 }, tabSender(1));
+  h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  assert.deepEqual(h.days, {});
+  assert.equal(h.settings.historyEnabled, false);
+});
+
+test('history: old days are pruned by retention', async () => {
+  const env = createEnv();
+  await configured(env);
+  await env.send({ type: 'saveSettings', password: 'pass1234', settings: { sites: [], historyDays: 7 } });
+  env.store().history = {
+    days: { '2000-01-01': { 'old.com': { ms: 1000, visits: 1, blocked: 0 } } },
+    events: [{ t: 1000, type: 'unlock', domain: 'old.com', detail: '' }],
+  };
+  await env.send({ type: 'heartbeat', url: 'https://new.com/', ms: 5000 }, tabSender(1));
+  const h = await env.send({ type: 'getHistory', password: 'pass1234' });
+  assert.equal(h.days['2000-01-01'], undefined);
+  assert.equal(h.events.some((e) => e.domain === 'old.com'), false);
 });

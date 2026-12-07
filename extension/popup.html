@@ -10,7 +10,8 @@
     .item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
     .item:first-of-type { border-top: 0; }
     .item .name { font-weight: 600; word-break: break-all; }
-    .footer { display: flex; justify-content: space-between; gap: 8px; }
+    .footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .footer button { white-space: nowrap; }
     header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
     header img { width: 24px; height: 24px; }
   </style>
@@ -46,9 +47,20 @@
     <button id="lockAll" class="danger small hidden" style="margin-top:8px">Khoá tất cả ngay</button>
   </div>
 
+  <div id="today" class="card hidden">
+    <div class="item" style="padding:0 0 6px">
+      <h3 style="font-size:14px;margin:0">Hôm nay</h3>
+      <span class="mono" id="todayTotal" style="font-weight:700"></span>
+    </div>
+    <div id="todayTop"></div>
+  </div>
+
   <div class="footer">
     <span class="muted" id="count"></span>
-    <button id="openOptions" class="secondary small">Cài đặt</button>
+    <span class="row" style="gap:6px;flex-wrap:nowrap">
+      <button id="openHistory" class="secondary small">Lịch sử</button>
+      <button id="openOptions" class="secondary small">Cài đặt</button>
+    </span>
   </div>
 
   <script src="lib.js"></script>

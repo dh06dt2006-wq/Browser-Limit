@@ -6,6 +6,39 @@
   let tabHost = '';
   let tabUrl = '';
 
+  function fmtMin(ms) {
+    const m = Math.round(ms / 60000);
+    if (m < 1) return '< 1 phút';
+    return m >= 60 ? Math.floor(m / 60) + ' giờ ' + (m % 60) + ' ph' : m + ' phút';
+  }
+
+  function renderToday() {
+    const t = data.today;
+    $('today').classList.toggle('hidden', !t || !data.configured);
+    if (!t) return;
+    $('todayTotal').textContent = fmtMin(t.totalMs);
+    const box = $('todayTop');
+    box.textContent = '';
+    for (const x of t.top) {
+      const row = document.createElement('div');
+      row.className = 'item';
+      const name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = x.domain;
+      const v = document.createElement('span');
+      v.className = 'muted mono';
+      v.textContent = fmtMin(x.ms);
+      row.append(name, v);
+      box.appendChild(row);
+    }
+    if (!t.top.length) {
+      const p = document.createElement('div');
+      p.className = 'muted';
+      p.textContent = 'Chưa có dữ liệu.';
+      box.appendChild(p);
+    }
+  }
+
   function renderAdmin() {
     const left = (data.adminUntil || 0) - Date.now();
     $('admin').classList.toggle('hidden', left <= 0);
@@ -88,10 +121,16 @@
     renderCurrent();
     renderUnlocks();
     renderAdmin();
+    renderToday();
   }
 
   $('openOptions').addEventListener('click', () => {
     ext.runtime.openOptionsPage();
+    window.close();
+  });
+
+  $('openHistory').addEventListener('click', () => {
+    ext.tabs.create({ url: ext.runtime.getURL('history.html') });
     window.close();
   });
 
