@@ -11,8 +11,15 @@
 
   async function go() {
     if (!target) return;
-    const tab = await ext.tabs.getCurrent();
-    ext.tabs.update(tab.id, { url: target });
+    try {
+      const tab = await ext.tabs.getCurrent();
+      await ext.tabs.update(tab.id, { url: target });
+    } catch (e) {
+      // Firefox does not let extensions open privileged pages (about:addons...).
+      $('form').classList.add('hidden');
+      $('opened').classList.remove('hidden');
+      $('openedUrl').textContent = target;
+    }
   }
 
   function lockedOut(until) {

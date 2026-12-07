@@ -7,7 +7,8 @@ if ! command -v xcrun >/dev/null; then
   echo "xcrun not found: run this on a Mac with Xcode installed." >&2
   exit 1
 fi
-xcrun safari-web-extension-converter extension \
+scripts/build.sh >/dev/null
+xcrun safari-web-extension-converter dist/safari \
   --project-location safari \
   --app-name "Browser Limit" \
   --bundle-identifier "${BUNDLE_ID:-com.example.browserlimit}" \

@@ -44,27 +44,33 @@ tests/            unit test (node --test)
 
 ## Cài đặt
 
+Chạy `npm run build` trước: mỗi nhóm trình duyệt cần manifest hơi khác nhau nên có bản riêng trong `dist/` (`chromium/`, `firefox/`, `safari/` + file zip).
+
 ### Chrome / Edge / Brave / Opera / Cốc Cốc
-1. Mở `chrome://extensions` (Edge: `edge://extensions`).
+1. Mở `chrome://extensions` (Edge: `edge://extensions`, Cốc Cốc: `coccoc://extensions`).
 2. Bật **Developer mode**.
-3. Bấm **Load unpacked** → chọn thư mục `extension/`.
+3. Bấm **Load unpacked** → chọn thư mục `dist/chromium/` (thư mục `extension/` cũng chạy được khi phát triển, nhưng Chrome sẽ hiện cảnh báo về các khoá dành cho Firefox).
 4. Trang cài đặt tự mở → đặt mật khẩu → thêm các trang muốn chặn → **Lưu thay đổi**.
 5. **Bật chạy ẩn danh:** bấm icon extension → nút **Mở cài đặt Chrome** trong ô cảnh báo đỏ (hoặc vào `chrome://extensions` → Browser Limit → Details) → bật **Allow in Incognito**. Trình duyệt không cho extension tự bật quyền này.
 
 ### Firefox (121+)
-- Thử nhanh: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → chọn `extension/manifest.json` (mất khi tắt Firefox).
-- Cài lâu dài: chạy `npm run build`, upload `dist/browser-limit-*.zip` lên [addons.mozilla.org](https://addons.mozilla.org/developers/) để ký (có thể chọn “On your own”/unlisted), rồi cài file `.xpi` đã ký.
+- **Dùng bản `dist/firefox/`, không dùng `extension/`**: Firefox không hỗ trợ `"incognito": "split"` và coi nó là *không cho chạy trong cửa sổ riêng tư* — người dùng sẽ vượt rào chỉ bằng cách mở cửa sổ riêng tư. Bản `dist/firefox/` dùng `"spanning"`.
+- Thử nhanh: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → chọn `dist/firefox/manifest.json` (mất khi tắt Firefox).
+- Cài lâu dài: upload `dist/browser-limit-<version>-firefox.zip` lên [addons.mozilla.org](https://addons.mozilla.org/developers/) để ký (có thể chọn “On your own”/unlisted), rồi cài file `.xpi` đã ký.
 - Trong `about:addons` → Browser Limit → bật **Run in Private Windows**.
+- Firefox không cho extension mở trang `about:addons`/`about:debugging`. Sau khi nhập mật khẩu ở trang bảo vệ, hãy tự gõ lại địa chỉ đó (trang sẽ mở được trong thời gian cho phép).
+- Đăng lên addons.mozilla.org (Firefox 140+): cần khai báo `data_collection_permissions` trong manifest vì báo cáo Telegram gửi dữ liệu duyệt web ra ngoài.
 
 ### Safari (macOS 13+/iOS 16.4+)
 Safari bắt buộc extension phải nằm trong một app, nên cần Mac có Xcode:
 ```bash
-npm run safari          # = xcrun safari-web-extension-converter extension ...
+npm run safari          # = build + xcrun safari-web-extension-converter dist/safari ...
 ```
 1. Mở `safari/Browser Limit/Browser Limit.xcodeproj` trong Xcode, chọn target macOS → **Run**.
 2. Safari → Settings → Advanced → bật **Show features for web developers**; Develop → **Allow Unsigned Extensions** (khi chưa ký bằng Apple Developer ID).
 3. Safari → Settings → Extensions → bật Browser Limit, phần quyền chọn **Always Allow on Every Website** (nếu không cấp quyền mọi website, Safari sẽ không cho extension chặn).
-4. **iPhone/iPad:** xem hướng dẫn chi tiết từng bước ở [docs/ios.md](docs/ios.md) (build bằng Xcode, bật extension, khoá bằng Screen Time).
+4. Safari không hỗ trợ “báo khi extension bị gỡ” (API có nhưng không hoạt động) — báo cáo hằng ngày không đến là dấu hiệu thay thế.
+5. **iPhone/iPad:** xem hướng dẫn chi tiết từng bước ở [docs/ios.md](docs/ios.md) (build bằng Xcode, bật extension, khoá bằng Screen Time).
 
 ## Sử dụng
 - **Popup** (bấm icon): xem trang hiện tại có bị chặn không, “Chặn trang này”, danh sách trang đang mở khoá + thời gian còn lại, nút **Khoá** ngay.
@@ -72,8 +78,10 @@ npm run safari          # = xcrun safari-web-extension-converter extension ...
 
 ## Phát triển
 ```bash
-npm test         # unit test logic chặn/mở khoá/quota/khoá nhập sai
-npm run build    # tạo dist/browser-limit-<version>.zip
+npm test         # unit test + kịch bản tấn công + chạy lại ở chế độ giả lập Firefox + kiểm tra bản đóng gói
+npm run build    # tạo dist/chromium, dist/firefox, dist/safari + zip cho Chromium và Firefox
+npm run e2e -- shots/   # chạy toàn bộ tính năng trong trình duyệt thật (cần Playwright)
+# Edge/Chrome/Cốc Cốc: BROWSER=edge BROWSER_PATH=/đường/dẫn/msedge npm run e2e -- shots/
 python3 scripts/make_icons.py   # vẽ lại icon
 ```
 
@@ -131,7 +139,7 @@ Mô hình đe doạ: chính người dùng trình duyệt muốn vượt rào. `
 
 ## Về chế độ ẩn danh
 - Extension dùng `"incognito": "split"`: Chrome chạy một bản riêng cho cửa sổ ẩn danh để màn hình khoá hiển thị được trong tab ẩn danh (ở chế độ `spanning`, Chrome không cho mở trang của extension trong tab ẩn danh). Hai bản dùng chung dữ liệu nên mở khoá/khoá ở bên nào cũng áp dụng cho bên kia.
-- Firefox và Safari không có chế độ `split`; chúng dùng chung một bản và vẫn hiển thị màn hình khoá trong cửa sổ riêng tư.
+- Firefox và Safari không có chế độ `split`. Firefox **coi `split` là không cho chạy riêng tư**, nên bản Firefox (`dist/firefox/`) dùng `spanning` (một bản chạy chung cho cả cửa sổ thường và riêng tư). Safari bật/tắt riêng tư trong Settings → Extensions → “Allow in Private Browsing”.
 - Người dùng vẫn có thể tắt lại quyền ẩn danh. Để chặn hẳn: tắt chế độ ẩn danh bằng policy `IncognitoModeAvailability = 1` (Chrome/Edge), trên Safari bật Screen Time → Content & Privacy → giới hạn nội dung web (Safari sẽ tắt duyệt web riêng tư).
 
 ## Giới hạn cần biết

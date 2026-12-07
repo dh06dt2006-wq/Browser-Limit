@@ -209,3 +209,11 @@ test('dailyReport escapes HTML and summarises the day', () => {
   assert.doesNotMatch(text.replace(/<\/?b>/g, ''), /<(?!\/?b>)/);
   assert.match(BL.dailyReport('2026-12-07', {}, [], {}), /Không có hoạt động/);
 });
+
+test('incognitoHelp names the option the way each browser does', () => {
+  const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+  assert.match(BL.incognitoHelp('abc', 'chrome-extension://abc/', ua + ' Edg/131.0').steps, /InPrivate/);
+  assert.match(BL.incognitoHelp('abc', 'chrome-extension://abc/', ua).steps, /Allow in Incognito/);
+  assert.match(BL.incognitoHelp('abc', 'moz-extension://x/', '').steps, /Run in Private Windows/);
+  assert.match(BL.incognitoHelp('abc', 'safari-web-extension://x/', '').steps, /Private Browsing/);
+});

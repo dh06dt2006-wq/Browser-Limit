@@ -7,7 +7,12 @@ const vm = require('node:vm');
 const EXT = path.join(__dirname, '..', 'extension');
 const PAGE = { id: 'self', url: 'chrome-extension://self/options.html' };
 
-function createEnv() {
+/**
+ * flavor: 'chrome' (default) or 'firefox' — Firefox exposes `browser`, extension
+ * pages live on moz-extension://, and there is no storage.setAccessLevel.
+ */
+function createEnv(flavor = process.env.BL_FLAVOR || 'chrome') {
+  const origin = flavor === 'firefox' ? 'moz-extension://0b1c2d3e-uuid/' : 'chrome-extension://self/';
   let store = {};
   const listeners = {};
   const on = (name) => ({ addListener: (fn) => (listeners[name] = fn) });
@@ -17,7 +22,7 @@ function createEnv() {
   const chrome = {
     runtime: {
       id: 'self',
-      getURL: (p) => 'chrome-extension://self/' + p,
+      getURL: (p) => origin + p,
       onMessage: on('message'),
       onStartup: on('startup'),
       onInstalled: on('installed'),
@@ -57,8 +62,9 @@ function createEnv() {
     },
     webNavigation: { onBeforeNavigate: on('beforeNav'), onCommitted: on('committed') },
   };
+  if (flavor === 'chrome') chrome.storage.local.setAccessLevel = async () => {};
   const ctx = vm.createContext({
-    chrome,
+    [flavor === 'firefox' ? 'browser' : 'chrome']: chrome,
     console,
     URL,
     TextEncoder,
@@ -81,7 +87,8 @@ function createEnv() {
   vm.runInContext(fs.readFileSync(path.join(EXT, 'background.js'), 'utf8'), ctx);
 
   // Default sender: one of our own pages. Content-script senders (with .tab) get the page URL.
-  const send = (msg, sender = PAGE) => {
+  const page = { id: 'self', url: origin + 'options.html' };
+  const send = (msg, sender = page) => {
     if (sender.tab && !sender.url) sender = Object.assign({}, sender, { url: msg.url || 'https://example.com/' });
     return new Promise((resolve) => listeners.message(msg, sender, (r) => resolve(JSON.parse(JSON.stringify(r)))));
   };

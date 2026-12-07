@@ -25,6 +25,11 @@
         <p class="center">Nhập sai mật khẩu quá nhiều lần. Thử lại sau <b class="mono" id="lockoutClock"></b>.</p>
       </div>
 
+      <div id="opened" class="hidden">
+        <p class="center">Đã mở khoá. Trình duyệt này không cho extension tự mở trang quản lý — hãy gõ lại địa chỉ dưới đây vào thanh địa chỉ:</p>
+        <p class="center"><code id="openedUrl" style="user-select:all"></code></p>
+      </div>
+
       <form id="form" autocomplete="off">
         <label for="password">Mật khẩu</label>
         <input type="password" id="password" required autofocus>

@@ -290,10 +290,11 @@
     } else if (/coc_coc_browser/i.test(ua)) {
       name = 'Cốc Cốc';
     }
+    const option = scheme === 'edge' ? '“Allow in InPrivate” (Cho phép ở chế độ InPrivate)' : '“Allow in Incognito” (Cho phép ở chế độ ẩn danh)';
     return {
       browser: name,
       url: scheme + '://extensions/?id=' + extensionId,
-      steps: 'Trong trang chi tiết extension, bật “Allow in Incognito” (Cho phép ở chế độ ẩn danh).',
+      steps: 'Trong trang chi tiết extension, bật ' + option + '.',
     };
   }
 

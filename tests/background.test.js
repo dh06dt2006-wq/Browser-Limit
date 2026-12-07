@@ -10,7 +10,7 @@ test('blocked site is redirected; other sites untouched', async () => {
   env.listeners.beforeNav({ tabId: 1, frameId: 0, url: 'https://m.facebook.com/feed' });
   env.listeners.beforeNav({ tabId: 2, frameId: 0, url: 'https://example.com/' });
   await settle();
-  assert.match(env.tabs.get(1), /^chrome-extension:\/\/self\/blocked\.html\?domain=facebook\.com/);
+  assert.match(env.tabs.get(1), /^[a-z-]+:\/\/[^/]+\/blocked\.html\?domain=facebook\.com/);
   assert.equal(env.tabs.get(2), 'https://example.com/');
 });
 
@@ -212,7 +212,7 @@ test('guard: extension manager needs the password, then opens for a while', asyn
   await configured(env);
   env.listeners.tabUpdated(1, { url: 'chrome://extensions/?id=x' });
   await settle();
-  assert.match(env.tabs.get(1), /^chrome-extension:\/\/self\/guard\.html\?url=chrome%3A%2F%2Fextensions/);
+  assert.match(env.tabs.get(1), /^[a-z-]+:\/\/[^/]+\/guard\.html\?url=chrome%3A%2F%2Fextensions/);
 
   assert.equal((await env.send({ type: 'adminUnlock', password: 'bad' })).error, 'wrong_password');
   const ok = await env.send({ type: 'adminUnlock', password: 'pass1234' });
